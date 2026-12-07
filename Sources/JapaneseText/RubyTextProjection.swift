@@ -25,6 +25,7 @@ private struct RubyTextProjectionMatch {
 
 private enum RubyTextHTMLTagName {
     case ruby
+    case rubyBase
     case reading
     case readingParenthesis
     case other
@@ -64,6 +65,7 @@ private enum RubyTextProjectionUTF8 {
     static let space: UInt8 = 0x20
 
     static let ruby = Array("ruby".utf8)
+    static let rubyBaseTag = Array("rb".utf8)
     static let readingTag = Array("rt".utf8)
     static let readingParenthesisTag = Array("rp".utf8)
 }
@@ -74,9 +76,14 @@ private func rubyTextBytesMatch(
     in bytes: UnsafeBufferPointer<UInt8>,
     at index: Int
 ) -> Bool {
-    guard index >= 0, index <= bytes.count - token.count else { return false }
-    for offset in token.indices where bytes[index + offset] != token[offset] {
-        return false
+    let tokenCount = token.count
+    guard index >= 0, index <= bytes.count, tokenCount <= bytes.count &- index else { return false }
+    var offset = 0
+    while offset < tokenCount {
+        if bytes[index &+ offset] != token[offset] {
+            return false
+        }
+        offset &+= 1
     }
     return true
 }
@@ -158,6 +165,8 @@ private func rubyTextHTMLTag(
     let name: RubyTextHTMLTagName
     if rubyTextTagNameEquals(RubyTextProjectionUTF8.ruby, in: bytes, range: nameRange) {
         name = .ruby
+    } else if rubyTextTagNameEquals(RubyTextProjectionUTF8.rubyBaseTag, in: bytes, range: nameRange) {
+        name = .rubyBase
     } else if rubyTextTagNameEquals(RubyTextProjectionUTF8.readingTag, in: bytes, range: nameRange) {
         name = .reading
     } else if rubyTextTagNameEquals(
@@ -266,10 +275,31 @@ private func htmlRubyMatch(
 
     var surface = [UInt8]()
     var reading = [UInt8]()
+    var pendingBase = [UInt8]()
+    var currentReading = [UInt8]()
     var readingDepth = 0
     var readingParenthesisDepth = 0
-    var foundReading = false
+    var hasAnyNonEmptyReading = false
     var index = openingTag.endIndex
+
+    func closeOpenReading() {
+        guard readingDepth > 0 else { return }
+        readingDepth = 0
+        if !currentReading.isEmpty {
+            reading.append(contentsOf: currentReading)
+            currentReading.removeAll(keepingCapacity: true)
+            pendingBase.removeAll(keepingCapacity: true)
+            hasAnyNonEmptyReading = true
+        } else {
+            flushPendingBase()
+        }
+    }
+
+    func flushPendingBase() {
+        guard !pendingBase.isEmpty else { return }
+        reading.append(contentsOf: pendingBase)
+        pendingBase.removeAll(keepingCapacity: true)
+    }
 
     while index < bytes.count {
         if bytes[index] == RubyTextProjectionUTF8.lessThan {
@@ -278,11 +308,14 @@ private func htmlRubyMatch(
             }
             switch tag.name {
             case .ruby:
-                guard tag.isClosing,
-                      readingDepth == 0,
-                      readingParenthesisDepth == 0,
-                      !surface.isEmpty,
-                      foundReading,
+                guard tag.isClosing else {
+                    return nil
+                }
+                closeOpenReading()
+                readingParenthesisDepth = 0
+                flushPendingBase()
+                guard !surface.isEmpty,
+                      hasAnyNonEmptyReading,
                       !reading.isEmpty else {
                     return nil
                 }
@@ -291,20 +324,30 @@ private func htmlRubyMatch(
                     surface: surface,
                     reading: reading
                 )
+            case .rubyBase:
+                if !tag.isClosing && !tag.isSelfClosing {
+                    // HTML5 allows omitting </rt> and </rp> before the next <rb>.
+                    closeOpenReading()
+                    readingParenthesisDepth = 0
+                }
             case .reading:
                 if tag.isClosing {
                     guard readingDepth > 0 else { return nil }
-                    readingDepth -= 1
+                    closeOpenReading()
                 } else if !tag.isSelfClosing {
-                    readingDepth += 1
-                    foundReading = true
+                    // HTML5 allows omitting </rt> and </rp> before the next <rt>.
+                    closeOpenReading()
+                    readingParenthesisDepth = 0
+                    readingDepth = 1
                 }
             case .readingParenthesis:
                 if tag.isClosing {
                     guard readingParenthesisDepth > 0 else { return nil }
                     readingParenthesisDepth -= 1
                 } else if !tag.isSelfClosing {
-                    readingParenthesisDepth += 1
+                    // HTML5 allows omitting </rt> and </rp> before the next <rp>.
+                    closeOpenReading()
+                    readingParenthesisDepth = 1
                 }
             case .other:
                 break
@@ -315,9 +358,10 @@ private func htmlRubyMatch(
 
         if readingParenthesisDepth == 0 {
             if readingDepth > 0 {
-                reading.append(bytes[index])
+                currentReading.append(bytes[index])
             } else {
                 surface.append(bytes[index])
+                pendingBase.append(bytes[index])
             }
         }
         index += 1

@@ -75,6 +75,29 @@ private enum UTF8Constants {
     static let bitsPerHexDigit = 4
 }
 
+private struct DecodedUTF8Scalar {
+    let scalar: UInt32
+    let length: Int
+}
+
+@inline(__always)
+private func withStringUTF8Buffer<R>(_ string: String, _ body: (UnsafeBufferPointer<UInt8>) -> R) -> R {
+    if let result = string.utf8.withContiguousStorageIfAvailable(body) {
+        return result
+    }
+    let bytes = Array(string.utf8)
+    return bytes.withUnsafeBufferPointer(body)
+}
+
+@inline(__always)
+private func withSubstringUTF8Buffer<R>(_ substring: Substring, _ body: (UnsafeBufferPointer<UInt8>) -> R) -> R {
+    if let result = substring.utf8.withContiguousStorageIfAvailable(body) {
+        return result
+    }
+    let bytes = Array(substring.utf8)
+    return bytes.withUnsafeBufferPointer(body)
+}
+
 @inline(__always)
 private func withUTF8Buffer<S: StringProtocol, R>(_ string: S, _ body: (UnsafeBufferPointer<UInt8>) -> R) -> R {
     if let result = string.utf8.withContiguousStorageIfAvailable({ buffer in
@@ -110,12 +133,12 @@ private func containsASCIILetterUTF8Buffer(_ buffer: UnsafeBufferPointer<UInt8>)
 private func decodeUTF8Scalar(
     in buffer: UnsafeBufferPointer<UInt8>,
     at index: Int
-) -> (scalar: UInt32, length: Int)? {
+) -> DecodedUTF8Scalar? {
     let count = buffer.count
     let byte0 = buffer[index]
 
     if byte0 <= UTF8Constants.asciiMax {
-        return (UInt32(byte0), 1)
+        return DecodedUTF8Scalar(scalar: UInt32(byte0), length: 1)
     }
 
     if byte0 <= UTF8Constants.twoByteLeadMax {
@@ -125,7 +148,7 @@ private func decodeUTF8Scalar(
         if !isContinuationByte(byte1) { return nil }
         let scalar = (UInt32(byte0 & UTF8Constants.twoByteLeadMask) << 6)
             | UInt32(byte1 & UTF8Constants.sixBitMask)
-        return (scalar, 2)
+        return DecodedUTF8Scalar(scalar: scalar, length: 2)
     }
 
     if byte0 <= UTF8Constants.threeByteLeadMax {
@@ -137,7 +160,7 @@ private func decodeUTF8Scalar(
         let scalar = (UInt32(byte0 & UTF8Constants.threeByteLeadMask) << 12)
             | (UInt32(byte1 & UTF8Constants.sixBitMask) << 6)
             | UInt32(byte2 & UTF8Constants.sixBitMask)
-        return (scalar, 3)
+        return DecodedUTF8Scalar(scalar: scalar, length: 3)
     }
 
     if byte0 <= UTF8Constants.fourByteLeadMax {
@@ -151,7 +174,7 @@ private func decodeUTF8Scalar(
             | (UInt32(byte1 & UTF8Constants.sixBitMask) << 12)
             | (UInt32(byte2 & UTF8Constants.sixBitMask) << 6)
             | UInt32(byte3 & UTF8Constants.sixBitMask)
-        return (scalar, 4)
+        return DecodedUTF8Scalar(scalar: scalar, length: 4)
     }
 
     return nil
@@ -439,136 +462,263 @@ public func isJapaneseKanjiScalar(_ scalar: UnicodeScalar) -> Bool {
     isJapaneseKanjiScalar(scalar.value)
 }
 
-public extension StringProtocol {
+/// Single-pass UTF-8 script classification for Japanese surface strings.
+/// Bit 0 (0x1): hasKanji, Bit 1 (0x2): isKana, Bit 2 (0x4): isKatakana.
+public func japaneseSurfaceScriptMask(_ string: String) -> UInt8 {
+    guard !string.isEmpty else { return 0 }
+    return withStringUTF8Buffer(string) { buffer in
+        var hasKanji = false
+        var allKana = true
+        var allKatakana = true
+        var index = 0
+        let count = buffer.count
+        while index < count {
+            if let decoded = decodeUTF8Scalar(in: buffer, at: index) {
+                let s = decoded.scalar
+                if !hasKanji && isJapaneseKanjiScalar(s) {
+                    hasKanji = true
+                }
+                if allKana && !isKanaScalar(s) {
+                    allKana = false
+                }
+                if allKatakana && !isKatakanaScalar(s) {
+                    allKatakana = false
+                }
+                index &+= decoded.length
+            } else {
+                allKana = false
+                allKatakana = false
+                index &+= 1
+            }
+        }
+        var mask: UInt8 = 0
+        if hasKanji { mask |= 0x1 }
+        if allKana { mask |= 0x2 }
+        if allKatakana { mask |= 0x4 }
+        return mask
+    }
+}
+
+private func expandJapaneseKanaIterationMarks(in buffer: UnsafeBufferPointer<UInt8>) -> String? {
+    let containsIterationMark = containsUTF8Scalar(in: buffer) { scalar in
+        scalar == UnicodeScalarConstants.hiraganaIterationMark
+            || scalar == UnicodeScalarConstants.voicedHiraganaIterationMark
+            || scalar == UnicodeScalarConstants.katakanaIterationMark
+            || scalar == UnicodeScalarConstants.voicedKatakanaIterationMark
+    }
+    guard containsIterationMark else { return nil }
+
+    var result = [UInt8]()
+    result.reserveCapacity(buffer.count)
+    var previousKanaRange: Range<Int>?
+    var index = 0
+    let count = buffer.count
+
+    while index < count {
+        guard let decoded = decodeUTF8Scalar(in: buffer, at: index) else {
+            result.append(buffer[index])
+            previousKanaRange = nil
+            index += 1
+            continue
+        }
+
+        switch decoded.scalar {
+        case UnicodeScalarConstants.hiraganaIterationMark,
+             UnicodeScalarConstants.katakanaIterationMark,
+             UnicodeScalarConstants.voicedHiraganaIterationMark,
+             UnicodeScalarConstants.voicedKatakanaIterationMark:
+            guard let previousKanaRange else { return nil }
+            var voiced = decoded.scalar == UnicodeScalarConstants.voicedHiraganaIterationMark
+                || decoded.scalar == UnicodeScalarConstants.voicedKatakanaIterationMark
+            let nextIndex = index + decoded.length
+            if !voiced, nextIndex < count,
+               let next = decodeUTF8Scalar(in: buffer, at: nextIndex),
+               next.scalar == UnicodeScalarConstants.combiningVoicedSoundMark {
+                voiced = true
+                index += next.length
+            }
+            let previous = String(decoding: buffer[previousKanaRange], as: UTF8.self)
+            var repeated = String.UnicodeScalarView()
+            for scalar in previous.decomposedStringWithCanonicalMapping.unicodeScalars
+            where scalar.value != UnicodeScalarConstants.combiningVoicedSoundMark
+                && scalar.value != UnicodeScalarConstants.combiningSemiVoicedSoundMark {
+                repeated.append(scalar)
+            }
+            if voiced {
+                repeated.append(UnicodeScalar(UnicodeScalarConstants.combiningVoicedSoundMark)!)
+            }
+            result.append(contentsOf: String(repeated).precomposedStringWithCanonicalMapping.utf8)
+        default:
+            for offset in 0..<decoded.length {
+                result.append(buffer[index + offset])
+            }
+            let decodedEnd = index + decoded.length
+            if decoded.scalar == UnicodeScalarConstants.combiningVoicedSoundMark
+                || decoded.scalar == UnicodeScalarConstants.combiningSemiVoicedSoundMark {
+                if let existingRange = previousKanaRange, existingRange.upperBound == index {
+                    previousKanaRange = existingRange.lowerBound..<decodedEnd
+                }
+            } else {
+                previousKanaRange = isJapaneseKanaScalar(decoded.scalar) ? index..<decodedEnd : nil
+            }
+        }
+        index += decoded.length
+    }
+
+    return String(decoding: result, as: UTF8.self)
+}
+
+@inline(__always)
+private func isKanaUTF8Buffer(_ buffer: UnsafeBufferPointer<UInt8>) -> Bool {
+    allUTF8ScalarsSatisfy(in: buffer) { isKanaScalar($0) }
+}
+
+@inline(__always)
+private func isKatakanaUTF8Buffer(_ buffer: UnsafeBufferPointer<UInt8>) -> Bool {
+    allUTF8ScalarsSatisfy(in: buffer) { isKatakanaScalar($0) }
+}
+
+@inline(__always)
+private func hasKanaUTF8Buffer(_ buffer: UnsafeBufferPointer<UInt8>) -> Bool {
+    containsUTF8Scalar(in: buffer) { isKanaScalar($0) }
+}
+
+@inline(__always)
+private func hasKatakanaUTF8Buffer(_ buffer: UnsafeBufferPointer<UInt8>) -> Bool {
+    containsUTF8Scalar(in: buffer) { isKatakanaScalar($0) }
+}
+
+@inline(__always)
+private func isKanjiUTF8Buffer(_ buffer: UnsafeBufferPointer<UInt8>) -> Bool {
+    allUTF8ScalarsSatisfy(in: buffer) { isJapaneseKanjiScalar($0) }
+}
+
+@inline(__always)
+private func hasKanjiUTF8Buffer(_ buffer: UnsafeBufferPointer<UInt8>) -> Bool {
+    containsUTF8Scalar(in: buffer) { isJapaneseKanjiScalar($0) }
+}
+
+@inline(__always)
+private func kanjiCountUTF8Buffer(_ buffer: UnsafeBufferPointer<UInt8>) -> Int {
+    var count = 0
+    forEachUTF8Scalar(in: buffer) { scalar in
+        if isJapaneseKanjiScalar(scalar) {
+            count &+= 1
+        }
+    }
+    return count
+}
+
+/// Concrete `String` overloads avoid cross-module `StringProtocol` generic metadata lookups.
+public extension String {
     var isKana: Bool {
         guard !isEmpty else { return false }
-        return withUTF8Buffer(self) { buffer in
-            allUTF8ScalarsSatisfy(in: buffer) { isKanaScalar($0) }
-        }
+        return withStringUTF8Buffer(self, isKanaUTF8Buffer)
     }
 
     var isKatakana: Bool {
-        if isEmpty { return false }
-        return withUTF8Buffer(self) { buffer in
-            allUTF8ScalarsSatisfy(in: buffer) { isKatakanaScalar($0) }
-        }
+        guard !isEmpty else { return false }
+        return withStringUTF8Buffer(self, isKatakanaUTF8Buffer)
     }
 
     var hasKana: Bool {
-        return withUTF8Buffer(self) { buffer in
-            containsUTF8Scalar(in: buffer) { isKanaScalar($0) }
-        }
+        withStringUTF8Buffer(self, hasKanaUTF8Buffer)
     }
 
     var hasKatakana: Bool {
-        return withUTF8Buffer(self) { buffer in
-            containsUTF8Scalar(in: buffer) { isKatakanaScalar($0) }
-        }
+        withStringUTF8Buffer(self, hasKatakanaUTF8Buffer)
     }
 
     func expandingJapaneseKanaIterationMarks() -> String? {
-        withUTF8Buffer(self) { buffer in
-            let containsIterationMark = containsUTF8Scalar(in: buffer) { scalar in
-                scalar == UnicodeScalarConstants.hiraganaIterationMark
-                    || scalar == UnicodeScalarConstants.voicedHiraganaIterationMark
-                    || scalar == UnicodeScalarConstants.katakanaIterationMark
-                    || scalar == UnicodeScalarConstants.voicedKatakanaIterationMark
-            }
-            guard containsIterationMark else { return nil }
-
-            var result = [UInt8]()
-            result.reserveCapacity(buffer.count)
-            var previousKanaRange: Range<Int>?
-            var index = 0
-            let count = buffer.count
-
-            while index < count {
-                guard let decoded = decodeUTF8Scalar(in: buffer, at: index) else {
-                    result.append(buffer[index])
-                    previousKanaRange = nil
-                    index += 1
-                    continue
-                }
-
-                switch decoded.scalar {
-                case UnicodeScalarConstants.hiraganaIterationMark,
-                     UnicodeScalarConstants.katakanaIterationMark,
-                     UnicodeScalarConstants.voicedHiraganaIterationMark,
-                     UnicodeScalarConstants.voicedKatakanaIterationMark:
-                    guard let previousKanaRange else { return nil }
-                    var voiced = decoded.scalar == UnicodeScalarConstants.voicedHiraganaIterationMark
-                        || decoded.scalar == UnicodeScalarConstants.voicedKatakanaIterationMark
-                    // ゞ and ヾ canonically decompose to the unvoiced mark + dakuten.
-                    // Consume that token together so the source range stays on the kana.
-                    let nextIndex = index + decoded.length
-                    if !voiced, nextIndex < count,
-                       let next = decodeUTF8Scalar(in: buffer, at: nextIndex),
-                       next.scalar == UnicodeScalarConstants.combiningVoicedSoundMark {
-                        voiced = true
-                        index += next.length
-                    }
-                    // The mark selects the repeated syllable's voicing, independently
-                    // of dakuten or handakuten on the source syllable (NFC or NFD).
-                    // Unicode 17, sections 18.4.1 and 18.4.2.
-                    let previous = String(decoding: buffer[previousKanaRange], as: UTF8.self)
-                    var repeated = String.UnicodeScalarView()
-                    for scalar in previous.decomposedStringWithCanonicalMapping.unicodeScalars
-                    where scalar.value != UnicodeScalarConstants.combiningVoicedSoundMark
-                        && scalar.value != UnicodeScalarConstants.combiningSemiVoicedSoundMark {
-                        repeated.append(scalar)
-                    }
-                    if voiced {
-                        repeated.append(UnicodeScalar(UnicodeScalarConstants.combiningVoicedSoundMark)!)
-                    }
-                    result.append(contentsOf: String(repeated).precomposedStringWithCanonicalMapping.utf8)
-                default:
-                    for offset in 0..<decoded.length {
-                        result.append(buffer[index + offset])
-                    }
-                    let decodedEnd = index + decoded.length
-                    if decoded.scalar == UnicodeScalarConstants.combiningVoicedSoundMark
-                        || decoded.scalar == UnicodeScalarConstants.combiningSemiVoicedSoundMark {
-                        if let existingRange = previousKanaRange, existingRange.upperBound == index {
-                            previousKanaRange = existingRange.lowerBound..<decodedEnd
-                        }
-                    } else {
-                        previousKanaRange = isJapaneseKanaScalar(decoded.scalar) ? index..<decodedEnd : nil
-                    }
-                }
-                index += decoded.length
-            }
-
-            return String(decoding: result, as: UTF8.self)
-        }
+        withStringUTF8Buffer(self, expandJapaneseKanaIterationMarks(in:))
     }
 
     var isKanji: Bool {
         guard !isEmpty else { return false }
-        return withUTF8Buffer(self) { buffer in
-            allUTF8ScalarsSatisfy(in: buffer) { scalar in
-                isJapaneseKanjiScalar(scalar)
-            }
-        }
+        return withStringUTF8Buffer(self, isKanjiUTF8Buffer)
     }
 
     var hasKanji: Bool {
-        return withUTF8Buffer(self) { buffer in
-            containsUTF8Scalar(in: buffer) { scalar in
-                isJapaneseKanjiScalar(scalar)
-            }
-        }
+        withStringUTF8Buffer(self, hasKanjiUTF8Buffer)
     }
 
     var kanjiCount: Int {
-        var count = 0
-        withUTF8Buffer(self) { buffer in
-            forEachUTF8Scalar(in: buffer) { scalar in
-                if isJapaneseKanjiScalar(scalar) {
-                    count += 1
-                }
-            }
-        }
-        return count
+        withStringUTF8Buffer(self, kanjiCountUTF8Buffer)
+    }
+}
+
+/// Concrete `Substring` overloads avoid cross-module `StringProtocol` generic metadata lookups.
+public extension Substring {
+    var isKana: Bool {
+        guard !isEmpty else { return false }
+        return withSubstringUTF8Buffer(self, isKanaUTF8Buffer)
+    }
+
+    var isKatakana: Bool {
+        guard !isEmpty else { return false }
+        return withSubstringUTF8Buffer(self, isKatakanaUTF8Buffer)
+    }
+
+    var hasKana: Bool {
+        withSubstringUTF8Buffer(self, hasKanaUTF8Buffer)
+    }
+
+    var hasKatakana: Bool {
+        withSubstringUTF8Buffer(self, hasKatakanaUTF8Buffer)
+    }
+
+    func expandingJapaneseKanaIterationMarks() -> String? {
+        withSubstringUTF8Buffer(self, expandJapaneseKanaIterationMarks(in:))
+    }
+
+    var isKanji: Bool {
+        guard !isEmpty else { return false }
+        return withSubstringUTF8Buffer(self, isKanjiUTF8Buffer)
+    }
+
+    var hasKanji: Bool {
+        withSubstringUTF8Buffer(self, hasKanjiUTF8Buffer)
+    }
+
+    var kanjiCount: Int {
+        withSubstringUTF8Buffer(self, kanjiCountUTF8Buffer)
+    }
+}
+
+public extension StringProtocol {
+    var isKana: Bool {
+        guard !isEmpty else { return false }
+        return withUTF8Buffer(self, isKanaUTF8Buffer)
+    }
+
+    var isKatakana: Bool {
+        guard !isEmpty else { return false }
+        return withUTF8Buffer(self, isKatakanaUTF8Buffer)
+    }
+
+    var hasKana: Bool {
+        withUTF8Buffer(self, hasKanaUTF8Buffer)
+    }
+
+    var hasKatakana: Bool {
+        withUTF8Buffer(self, hasKatakanaUTF8Buffer)
+    }
+
+    func expandingJapaneseKanaIterationMarks() -> String? {
+        withUTF8Buffer(self, expandJapaneseKanaIterationMarks(in:))
+    }
+
+    var isKanji: Bool {
+        guard !isEmpty else { return false }
+        return withUTF8Buffer(self, isKanjiUTF8Buffer)
+    }
+
+    var hasKanji: Bool {
+        withUTF8Buffer(self, hasKanjiUTF8Buffer)
+    }
+
+    var kanjiCount: Int {
+        withUTF8Buffer(self, kanjiCountUTF8Buffer)
     }
 
     var distinctKanji: Set<String> {
