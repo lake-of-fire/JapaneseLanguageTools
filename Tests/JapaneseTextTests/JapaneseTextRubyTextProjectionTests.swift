@@ -108,4 +108,31 @@ final class JapaneseTextRubyTextProjectionTests: XCTestCase {
         XCTAssertEqual(projection.reading, "｜壊れた注釈 前ねこ後")
         XCTAssertTrue(projection.containsRuby)
     }
+
+    func testHTMLRubyPreservesUnannotatedBaseAndHTML5OmittedClosingTags() {
+        let trailingBase = projectRubyText("<ruby>漢<rt>かん</rt>字</ruby>")
+        XCTAssertEqual(trailingBase.surface, "漢字")
+        XCTAssertEqual(trailingBase.reading, "かん字")
+        XCTAssertTrue(trailingBase.containsRuby)
+
+        let omittedClosersWithRB = projectRubyText("<ruby><rb>漢<rp>(<rt>かん<rp>)<rb>字<rp>(<rt>じ<rp>)</ruby>")
+        XCTAssertEqual(omittedClosersWithRB.surface, "漢字")
+        XCTAssertEqual(omittedClosersWithRB.reading, "かんじ")
+        XCTAssertTrue(omittedClosersWithRB.containsRuby)
+
+        let omittedClosers = projectRubyText("<ruby>漢<rp>(<rt>かん<rp>)</rp>字<rp>(<rt>じ<rp>)</ruby>")
+        XCTAssertEqual(omittedClosers.surface, "漢字")
+        XCTAssertEqual(omittedClosers.reading, "かんじ")
+        XCTAssertTrue(omittedClosers.containsRuby)
+
+        let emptyThenAnnotated = projectRubyText("<ruby>漢<rt></rt>字<rt>じ</rt></ruby>")
+        XCTAssertEqual(emptyThenAnnotated.surface, "漢字")
+        XCTAssertEqual(emptyThenAnnotated.reading, "漢じ")
+        XCTAssertTrue(emptyThenAnnotated.containsRuby)
+
+        let emptyOnly = projectRubyText("<ruby>漢<rt></rt></ruby>")
+        XCTAssertEqual(emptyOnly.surface, "<ruby>漢<rt></rt></ruby>")
+        XCTAssertEqual(emptyOnly.reading, "<ruby>漢<rt></rt></ruby>")
+        XCTAssertFalse(emptyOnly.containsRuby)
+    }
 }
