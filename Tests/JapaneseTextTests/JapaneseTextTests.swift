@@ -1,3 +1,4 @@
+import Foundation
 import XCTest
 import JapaneseText
 
@@ -309,5 +310,19 @@ final class JapaneseTextTests: XCTestCase {
         XCTAssertEqual("んあ".withKanaToBeginnerHepburnRomaji, "n'a")
         XCTAssertEqual("んや".withKanaToBeginnerHepburnRomaji, "n'ya")
         XCTAssertEqual("しんよう".withKanaToBeginnerHepburnRomaji, "shin'you")
+    }
+
+    func testRomajiToHiraganaPreservesLeadingConsonantForNonYoonTriples() {
+        XCTAssertEqual("gym".withRomajiToHiragana, "gym")
+        XCTAssertEqual("type".withRomajiToHiragana, "tyぺ")
+        XCTAssertEqual("kya".withRomajiToHiragana, "きゃ")
+        XCTAssertEqual("kyu".withRomajiToHiragana, "きゅ")
+        XCTAssertEqual("kyo".withRomajiToHiragana, "きょ")
+    }
+
+    func testRendakuVariationsHandlesNormalAndBridgedStrings() {
+        XCTAssertEqual(rendakuVariations(wordKana: "はな", accumulatedOutputText: "生け"), ["ばな", "ぱな"])
+        let bridged = NSString(string: "かわ") as String
+        XCTAssertEqual(rendakuVariations(wordKana: bridged, accumulatedOutputText: "小"), ["がわ"])
     }
 }

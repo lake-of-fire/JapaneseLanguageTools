@@ -377,35 +377,35 @@ public extension String {
     }
     
     private static func threeY(_ str: String) -> String {
-        func yaiueo(head: String, str: String) -> String {
-            switch str.lowercased() {
+        func yaiueo(head: String, original: String) -> String {
+            switch original.dropFirst().lowercased() {
             case "ya": return head + "ゃ"
             case "yi": return head + "ぃ"
             case "yu": return head + "ゅ"
             case "ye": return head + "ぇ"
             case "yo": return head + "ょ"
-            default: return str
+            default: return original
             }
         }
         switch str.first!.lowercased() {
-        case "b": return yaiueo(head: "び", str: String(str.dropFirst()))
-        case "c": return yaiueo(head: "ち", str: String(str.dropFirst()))
-        case "d": return yaiueo(head: "ぢ", str: String(str.dropFirst()))
-        case "f": return yaiueo(head: "ふ", str: String(str.dropFirst()))
-        case "g": return yaiueo(head: "ぎ", str: String(str.dropFirst()))
-        case "h": return yaiueo(head: "ひ", str: String(str.dropFirst()))
-        case "j": return yaiueo(head: "じ", str: String(str.dropFirst()))
-        case "k": return yaiueo(head: "き", str: String(str.dropFirst()))
-        case "l": return yaiueo(head: "", str: String(str.dropFirst()))
-        case "m": return yaiueo(head: "み", str: String(str.dropFirst()))
-        case "n": return yaiueo(head: "に", str: String(str.dropFirst()))
-        case "p": return yaiueo(head: "ぴ", str: String(str.dropFirst()))
-        case "r": return yaiueo(head: "り", str: String(str.dropFirst()))
-        case "s": return yaiueo(head: "し", str: String(str.dropFirst()))
-        case "t": return yaiueo(head: "ち", str: String(str.dropFirst()))
-        case "v": return yaiueo(head: "ゔ", str: String(str.dropFirst()))
-        case "x": return yaiueo(head: "", str: String(str.dropFirst()))
-        case "z": return yaiueo(head: "じ", str: String(str.dropFirst()))
+        case "b": return yaiueo(head: "び", original: str)
+        case "c": return yaiueo(head: "ち", original: str)
+        case "d": return yaiueo(head: "ぢ", original: str)
+        case "f": return yaiueo(head: "ふ", original: str)
+        case "g": return yaiueo(head: "ぎ", original: str)
+        case "h": return yaiueo(head: "ひ", original: str)
+        case "j": return yaiueo(head: "じ", original: str)
+        case "k": return yaiueo(head: "き", original: str)
+        case "l": return yaiueo(head: "", original: str)
+        case "m": return yaiueo(head: "み", original: str)
+        case "n": return yaiueo(head: "に", original: str)
+        case "p": return yaiueo(head: "ぴ", original: str)
+        case "r": return yaiueo(head: "り", original: str)
+        case "s": return yaiueo(head: "し", original: str)
+        case "t": return yaiueo(head: "ち", original: str)
+        case "v": return yaiueo(head: "ゔ", original: str)
+        case "x": return yaiueo(head: "", original: str)
+        case "z": return yaiueo(head: "じ", original: str)
         default:
             if str.lowercased() == "wyi" {
                 return "ゐ"
