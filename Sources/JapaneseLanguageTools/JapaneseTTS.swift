@@ -262,7 +262,8 @@ public class JapaneseTTS: NSObject, ObservableObject {
     /// Used for the user manually tapping to toggle, not for other programmatic manipulation.
     @MainActor
     public func toggleTts() async {
-        let enabled = refreshIsEnabled()
+        let enabled = !Self.ttsEnabled()
+        UserDefaults.standard.set(enabled, forKey: "ttsEnabled")
 
 #if os(iOS)
         if enabled && SafeSilentSwitchDetector.shared.isMute {
