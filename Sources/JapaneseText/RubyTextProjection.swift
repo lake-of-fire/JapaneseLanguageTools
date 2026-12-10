@@ -23,6 +23,21 @@ private struct RubyTextProjectionMatch {
     let reading: [UInt8]
 }
 
+private enum RubyTextProjectionAttempt {
+    case matched(RubyTextProjectionMatch)
+    case skipLiteral(endIndex: Int)
+    case none
+}
+
+private enum RubyTextHTMLAttributeState {
+    case beforeName
+    case inName
+    case afterName
+    case afterEquals
+    case unquotedValue
+    case quotedValue(UInt8)
+}
+
 private enum RubyTextHTMLTagName {
     case ruby
     case rubyBase
@@ -49,6 +64,8 @@ private enum RubyTextProjectionUTF8 {
     static let slash = UInt8(ascii: "/")
     static let singleQuote = UInt8(ascii: "'")
     static let doubleQuote = UInt8(ascii: "\"")
+    static let equals = UInt8(ascii: "=")
+    static let colon = UInt8(ascii: ":")
     static let hyphen = UInt8(ascii: "-")
     static let uppercaseA = UInt8(ascii: "A")
     static let uppercaseZ = UInt8(ascii: "Z")
@@ -68,6 +85,8 @@ private enum RubyTextProjectionUTF8 {
     static let rubyBaseTag = Array("rb".utf8)
     static let readingTag = Array("rt".utf8)
     static let readingParenthesisTag = Array("rp".utf8)
+    static let commentStart = Array("<!--".utf8)
+    static let commentEnd = Array("-->".utf8)
 }
 
 @inline(__always)
@@ -98,11 +117,17 @@ private func rubyTextIsASCIIWhitespace(_ byte: UInt8) -> Bool {
 }
 
 @inline(__always)
-private func rubyTextIsASCIITagNameByte(_ byte: UInt8) -> Bool {
+private func rubyTextIsASCIIAlpha(_ byte: UInt8) -> Bool {
     (byte >= RubyTextProjectionUTF8.uppercaseA && byte <= RubyTextProjectionUTF8.uppercaseZ)
         || (byte >= RubyTextProjectionUTF8.lowercaseA && byte <= RubyTextProjectionUTF8.lowercaseZ)
+}
+
+@inline(__always)
+private func rubyTextIsASCIITagNameByte(_ byte: UInt8) -> Bool {
+    rubyTextIsASCIIAlpha(byte)
         || (byte >= RubyTextProjectionUTF8.zero && byte <= RubyTextProjectionUTF8.nine)
         || byte == RubyTextProjectionUTF8.hyphen
+        || byte == RubyTextProjectionUTF8.colon
 }
 
 @inline(__always)
@@ -135,6 +160,29 @@ private func rubyTextTagNameEquals(
     return true
 }
 
+private func rubyTextHTMLCommentEnd(
+    in bytes: UnsafeBufferPointer<UInt8>,
+    at startIndex: Int
+) -> Int? {
+    guard rubyTextBytesMatch(
+        RubyTextProjectionUTF8.commentStart,
+        in: bytes,
+        at: startIndex
+    ) else {
+        return nil
+    }
+    var cursor = startIndex + RubyTextProjectionUTF8.commentStart.count
+    let endCount = RubyTextProjectionUTF8.commentEnd.count
+    guard cursor <= bytes.count - endCount else { return nil }
+    while cursor <= bytes.count - endCount {
+        if rubyTextBytesMatch(RubyTextProjectionUTF8.commentEnd, in: bytes, at: cursor) {
+            return cursor + endCount
+        }
+        cursor += 1
+    }
+    return nil
+}
+
 private func rubyTextHTMLTag(
     in bytes: UnsafeBufferPointer<UInt8>,
     at startIndex: Int
@@ -153,10 +201,11 @@ private func rubyTextHTMLTag(
     }
 
     let nameStart = index
+    guard index < bytes.count, rubyTextIsASCIIAlpha(bytes[index]) else { return nil }
+    index += 1
     while index < bytes.count, rubyTextIsASCIITagNameByte(bytes[index]) {
         index += 1
     }
-    guard index > nameStart else { return nil }
     guard index < bytes.count, rubyTextIsHTMLTagNameDelimiter(bytes[index]) else {
         return nil
     }
@@ -179,29 +228,128 @@ private func rubyTextHTMLTag(
         name = .other
     }
 
-    var quote: UInt8?
+    var state = RubyTextHTMLAttributeState.beforeName
     while index < bytes.count {
         let byte = bytes[index]
-        if let activeQuote = quote {
-            if byte == activeQuote {
-                quote = nil
+        switch state {
+        case .beforeName:
+            if byte == RubyTextProjectionUTF8.greaterThan {
+                return RubyTextHTMLTag(
+                    endIndex: index + 1,
+                    name: name,
+                    isClosing: isClosing,
+                    isSelfClosing: false
+                )
             }
-        } else if byte == RubyTextProjectionUTF8.singleQuote
-            || byte == RubyTextProjectionUTF8.doubleQuote {
-            quote = byte
-        } else if byte == RubyTextProjectionUTF8.greaterThan {
-            var previousIndex = index
-            while previousIndex > nameRange.upperBound,
-                  rubyTextIsASCIIWhitespace(bytes[previousIndex - 1]) {
-                previousIndex -= 1
+            if byte == RubyTextProjectionUTF8.lessThan {
+                return nil
             }
-            return RubyTextHTMLTag(
-                endIndex: index + 1,
-                name: name,
-                isClosing: isClosing,
-                isSelfClosing: previousIndex > nameRange.upperBound
-                    && bytes[previousIndex - 1] == RubyTextProjectionUTF8.slash
-            )
+            if byte == RubyTextProjectionUTF8.slash {
+                if index + 1 < bytes.count,
+                   bytes[index + 1] == RubyTextProjectionUTF8.greaterThan {
+                    return RubyTextHTMLTag(
+                        endIndex: index + 2,
+                        name: name,
+                        isClosing: isClosing,
+                        isSelfClosing: !isClosing
+                    )
+                }
+            } else if !rubyTextIsASCIIWhitespace(byte) {
+                state = .inName
+            }
+        case .inName:
+            if byte == RubyTextProjectionUTF8.greaterThan {
+                return RubyTextHTMLTag(
+                    endIndex: index + 1,
+                    name: name,
+                    isClosing: isClosing,
+                    isSelfClosing: false
+                )
+            }
+            if byte == RubyTextProjectionUTF8.lessThan {
+                return nil
+            }
+            if byte == RubyTextProjectionUTF8.equals {
+                state = .afterEquals
+            } else if rubyTextIsASCIIWhitespace(byte) {
+                state = .afterName
+            } else if byte == RubyTextProjectionUTF8.slash {
+                if index + 1 < bytes.count,
+                   bytes[index + 1] == RubyTextProjectionUTF8.greaterThan {
+                    return RubyTextHTMLTag(
+                        endIndex: index + 2,
+                        name: name,
+                        isClosing: isClosing,
+                        isSelfClosing: !isClosing
+                    )
+                }
+                state = .beforeName
+            }
+        case .afterName:
+            if byte == RubyTextProjectionUTF8.greaterThan {
+                return RubyTextHTMLTag(
+                    endIndex: index + 1,
+                    name: name,
+                    isClosing: isClosing,
+                    isSelfClosing: false
+                )
+            }
+            if byte == RubyTextProjectionUTF8.lessThan {
+                return nil
+            }
+            if byte == RubyTextProjectionUTF8.equals {
+                state = .afterEquals
+            } else if byte == RubyTextProjectionUTF8.slash {
+                if index + 1 < bytes.count,
+                   bytes[index + 1] == RubyTextProjectionUTF8.greaterThan {
+                    return RubyTextHTMLTag(
+                        endIndex: index + 2,
+                        name: name,
+                        isClosing: isClosing,
+                        isSelfClosing: !isClosing
+                    )
+                }
+                state = .beforeName
+            } else if !rubyTextIsASCIIWhitespace(byte) {
+                state = .inName
+            }
+        case .afterEquals:
+            if byte == RubyTextProjectionUTF8.greaterThan {
+                return RubyTextHTMLTag(
+                    endIndex: index + 1,
+                    name: name,
+                    isClosing: isClosing,
+                    isSelfClosing: false
+                )
+            }
+            if byte == RubyTextProjectionUTF8.lessThan {
+                return nil
+            }
+            if byte == RubyTextProjectionUTF8.singleQuote
+                || byte == RubyTextProjectionUTF8.doubleQuote {
+                state = .quotedValue(byte)
+            } else if !rubyTextIsASCIIWhitespace(byte) {
+                state = .unquotedValue
+            }
+        case .unquotedValue:
+            if byte == RubyTextProjectionUTF8.greaterThan {
+                return RubyTextHTMLTag(
+                    endIndex: index + 1,
+                    name: name,
+                    isClosing: isClosing,
+                    isSelfClosing: false
+                )
+            }
+            if byte == RubyTextProjectionUTF8.lessThan {
+                return nil
+            }
+            if rubyTextIsASCIIWhitespace(byte) {
+                state = .beforeName
+            }
+        case .quotedValue(let quote):
+            if byte == quote {
+                state = .beforeName
+            }
         }
         index += 1
     }
@@ -252,10 +400,46 @@ private func aozoraRubyMatch(
     )
 }
 
+private func nestedHTMLRubySpanEnd(
+    in bytes: UnsafeBufferPointer<UInt8>,
+    startingAt startIndex: Int,
+    initialDepth: Int
+) -> Int? {
+    var rubyDepth = initialDepth
+    var index = startIndex
+    while index < bytes.count {
+        if bytes[index] == RubyTextProjectionUTF8.lessThan {
+            if rubyTextBytesMatch(RubyTextProjectionUTF8.commentStart, in: bytes, at: index) {
+                guard let commentEnd = rubyTextHTMLCommentEnd(in: bytes, at: index) else {
+                    return nil
+                }
+                index = commentEnd
+                continue
+            }
+            if let tag = rubyTextHTMLTag(in: bytes, at: index) {
+                if tag.name == .ruby {
+                    if tag.isClosing {
+                        rubyDepth -= 1
+                        if rubyDepth == 0 {
+                            return tag.endIndex
+                        }
+                    } else if !tag.isSelfClosing {
+                        rubyDepth += 1
+                    }
+                }
+                index = tag.endIndex
+                continue
+            }
+        }
+        index += 1
+    }
+    return nil
+}
+
 private func htmlRubyMatch(
     in bytes: UnsafeBufferPointer<UInt8>,
     at startIndex: Int
-) -> RubyTextProjectionMatch? {
+) -> RubyTextProjectionAttempt {
     // An opening ruby name is necessary before any attribute scan. Keep the
     // nested-tag parser unchanged, and never skip rejected source bytes.
     guard startIndex >= 0, startIndex <= bytes.count - 6,
@@ -264,13 +448,13 @@ private func htmlRubyMatch(
           rubyTextLowercasedASCII(bytes[startIndex + 2]) == UInt8(ascii: "u"),
           rubyTextLowercasedASCII(bytes[startIndex + 3]) == UInt8(ascii: "b"),
           rubyTextLowercasedASCII(bytes[startIndex + 4]) == UInt8(ascii: "y"),
-          rubyTextIsHTMLTagNameDelimiter(bytes[startIndex + 5]) else { return nil }
+          rubyTextIsHTMLTagNameDelimiter(bytes[startIndex + 5]) else { return .none }
 
     guard let openingTag = rubyTextHTMLTag(in: bytes, at: startIndex),
           openingTag.name == .ruby,
           !openingTag.isClosing,
           !openingTag.isSelfClosing else {
-        return nil
+        return .none
     }
 
     var surface = [UInt8]()
@@ -303,13 +487,28 @@ private func htmlRubyMatch(
 
     while index < bytes.count {
         if bytes[index] == RubyTextProjectionUTF8.lessThan {
+            if rubyTextBytesMatch(RubyTextProjectionUTF8.commentStart, in: bytes, at: index) {
+                guard let commentEnd = rubyTextHTMLCommentEnd(in: bytes, at: index) else {
+                    return .none
+                }
+                index = commentEnd
+                continue
+            }
             guard let tag = rubyTextHTMLTag(in: bytes, at: index) else {
-                return nil
+                return .none
             }
             switch tag.name {
             case .ruby:
                 guard tag.isClosing else {
-                    return nil
+                    let initialDepth = tag.isSelfClosing ? 1 : 2
+                    if let spanEnd = nestedHTMLRubySpanEnd(
+                        in: bytes,
+                        startingAt: tag.endIndex,
+                        initialDepth: initialDepth
+                    ) {
+                        return .skipLiteral(endIndex: spanEnd)
+                    }
+                    return .none
                 }
                 closeOpenReading()
                 readingParenthesisDepth = 0
@@ -317,13 +516,13 @@ private func htmlRubyMatch(
                 guard !surface.isEmpty,
                       hasAnyNonEmptyReading,
                       !reading.isEmpty else {
-                    return nil
+                    return .none
                 }
-                return RubyTextProjectionMatch(
+                return .matched(RubyTextProjectionMatch(
                     endIndex: tag.endIndex,
                     surface: surface,
                     reading: reading
-                )
+                ))
             case .rubyBase:
                 if !tag.isClosing {
                     // HTML5 allows omitting </rt> and </rp> before the next <rb>.
@@ -332,7 +531,7 @@ private func htmlRubyMatch(
                 }
             case .reading:
                 if tag.isClosing {
-                    guard readingDepth > 0 else { return nil }
+                    guard readingDepth > 0 else { return .none }
                     closeOpenReading()
                 } else if !tag.isSelfClosing {
                     // HTML5 allows omitting </rt> and </rp> before the next <rt>.
@@ -346,7 +545,7 @@ private func htmlRubyMatch(
                 }
             case .readingParenthesis:
                 if tag.isClosing {
-                    guard readingParenthesisDepth > 0 else { return nil }
+                    guard readingParenthesisDepth > 0 else { return .none }
                     readingParenthesisDepth -= 1
                 } else if !tag.isSelfClosing {
                     // HTML5 allows omitting </rt> and </rp> before the next <rp>.
@@ -373,20 +572,22 @@ private func htmlRubyMatch(
         }
         index += 1
     }
-    return nil
+    return .none
 }
 
 private func rubyTextProjectionMatch(
     in bytes: UnsafeBufferPointer<UInt8>,
     at startIndex: Int
-) -> RubyTextProjectionMatch? {
+) -> RubyTextProjectionAttempt {
     if bytes[startIndex] == RubyTextProjectionUTF8.lessThan {
         return htmlRubyMatch(in: bytes, at: startIndex)
     }
     if bytes[startIndex] == RubyTextProjectionUTF8.annotationStartFirst {
-        return aozoraRubyMatch(in: bytes, at: startIndex)
+        if let match = aozoraRubyMatch(in: bytes, at: startIndex) {
+            return .matched(match)
+        }
     }
-    return nil
+    return .none
 }
 
 private func projectRubyText(
@@ -399,7 +600,14 @@ private func projectRubyText(
     var pendingStart = 0
 
     while index < bytes.count {
-        guard let match = rubyTextProjectionMatch(in: bytes, at: index) else {
+        let match: RubyTextProjectionMatch
+        switch rubyTextProjectionMatch(in: bytes, at: index) {
+        case .matched(let matched):
+            match = matched
+        case .skipLiteral(let endIndex):
+            index = endIndex
+            continue
+        case .none:
             index += 1
             continue
         }
@@ -480,7 +688,14 @@ private func rubyTextComponents(
             index += 1
             continue
         }
-        guard let match = rubyTextProjectionMatch(in: bytes, at: index) else {
+        let match: RubyTextProjectionMatch
+        switch rubyTextProjectionMatch(in: bytes, at: index) {
+        case .matched(let matched):
+            match = matched
+        case .skipLiteral(let endIndex):
+            index = endIndex
+            continue
+        case .none:
             index += 1
             continue
         }

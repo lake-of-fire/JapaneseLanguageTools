@@ -171,4 +171,130 @@ final class JapaneseTextRubyTextProjectionTests: XCTestCase {
         XCTAssertEqual(selfClosingRPClosesOpenReading.reading, "かん字")
         XCTAssertTrue(selfClosingRPClosesOpenReading.containsRuby)
     }
+
+    func testHTMLRubyAttributeStateHandlesUnquotedApostrophesTrailingSlashesAndUnquotedLessThan() {
+        // Apostrophe inside an unquoted attribute value must not open a quoted string.
+        let unquotedApostrophe = projectRubyText("前<ruby data-note=don't>猫<rt>ねこ</rt></ruby>後")
+        XCTAssertEqual(unquotedApostrophe.surface, "前猫後")
+        XCTAssertEqual(unquotedApostrophe.reading, "前ねこ後")
+        XCTAssertTrue(unquotedApostrophe.containsRuby)
+
+        // Trailing slash inside an unquoted attribute value must not mark the tag self-closing.
+        let unquotedTrailingSlash = projectRubyText("前<ruby data-url=https://a/>猫<rt>ねこ</rt></ruby>後")
+        XCTAssertEqual(unquotedTrailingSlash.surface, "前猫後")
+        XCTAssertEqual(unquotedTrailingSlash.reading, "前ねこ後")
+        XCTAssertTrue(unquotedTrailingSlash.containsRuby)
+
+        // Slash immediately after `=` starts an unquoted value, not self-closing.
+        let slashValue = projectRubyText("<ruby data-path=/>猫<rt>ねこ</rt></ruby>")
+        XCTAssertEqual(slashValue.surface, "猫")
+        XCTAssertEqual(slashValue.reading, "ねこ")
+        XCTAssertTrue(slashValue.containsRuby)
+
+        // Quoted `<` and `>` remain valid inside quoted attribute values.
+        let quotedAngleBrackets = projectRubyText(#"<ruby data-cmp="0 < 1" data-gt='2 > 1'>猫<rt>ねこ</rt></ruby>"#)
+        XCTAssertEqual(quotedAngleBrackets.surface, "猫")
+        XCTAssertEqual(quotedAngleBrackets.reading, "ねこ")
+        XCTAssertTrue(quotedAngleBrackets.containsRuby)
+
+        // Unquoted `<` inside any HTML tag must fail closed rather than swallowing markup.
+        for malformed in [
+            "<ruby data-x=1<2>猫<rt>ねこ</rt></ruby>",
+            "<ruby <span >猫<rt>ねこ</rt></ruby>",
+            "<ruby>猫<span data-x=1<2></span><rt>ねこ</rt></ruby>",
+            "<ruby>猫<rt data-x=<bad>ねこ</rt></ruby>",
+        ] {
+            let projection = projectRubyText(malformed)
+            XCTAssertEqual(projection.surface, malformed, malformed)
+            XCTAssertEqual(projection.reading, malformed, malformed)
+            XCTAssertFalse(projection.containsRuby, malformed)
+        }
+    }
+
+    func testHTMLRubyAllowsNamespacedTagsAndRequiresASCIIAlphaTagStart() {
+        let namespaced = projectRubyText(
+            "前<ruby><epub:span class=\"emph\">猫</epub:span><rt><xhtml:em>ねこ</xhtml:em></rt></ruby>後"
+        )
+        XCTAssertEqual(namespaced.surface, "前猫後")
+        XCTAssertEqual(namespaced.reading, "前ねこ後")
+        XCTAssertTrue(namespaced.containsRuby)
+
+        // Leading colon, digit, or hyphen is not a valid HTML/XHTML tag name start.
+        for invalidTag in [
+            "<ruby><:span>猫</:span><rt>ねこ</rt></ruby>",
+            "<ruby><1span>猫</1span><rt>ねこ</rt></ruby>",
+            "<ruby><-span>猫</-span><rt>ねこ</rt></ruby>",
+        ] {
+            let projection = projectRubyText(invalidTag)
+            XCTAssertEqual(projection.surface, invalidTag, invalidTag)
+            XCTAssertEqual(projection.reading, invalidTag, invalidTag)
+            XCTAssertFalse(projection.containsRuby, invalidTag)
+        }
+    }
+
+    func testHTMLRubySkipsHTMLCommentsInsideRubyAndFailsClosedOnUnclosedComments() {
+        let commented = projectRubyText(
+            "前<ruby><!-- leading -->猫<!-- </ruby><rt>fake</rt> --><rt><!-- rt -->ねこ</rt><!-- trailing --></ruby>後"
+        )
+        XCTAssertEqual(commented.surface, "前猫後")
+        XCTAssertEqual(commented.reading, "前ねこ後")
+        XCTAssertTrue(commented.containsRuby)
+
+        let emptyComment = projectRubyText("<ruby><!---->猫<rt>ねこ</rt></ruby>")
+        XCTAssertEqual(emptyComment.surface, "猫")
+        XCTAssertEqual(emptyComment.reading, "ねこ")
+        XCTAssertTrue(emptyComment.containsRuby)
+
+        let unclosedComment = "<ruby><!-- unclosed 猫<rt>ねこ</rt></ruby>"
+        let rejected = projectRubyText(unclosedComment)
+        XCTAssertEqual(rejected.surface, unclosedComment)
+        XCTAssertEqual(rejected.reading, unclosedComment)
+        XCTAssertFalse(rejected.containsRuby)
+    }
+
+    func testNestedHTMLRubyIsPreservedVerbatimWithoutMangling() {
+        let nestedCases = [
+            "前<ruby>漢<ruby>字<rt>じ</rt></ruby><rt>かんじ</rt></ruby>後",
+            "前<ruby><ruby>東<rt>とう</rt>南<rt>なん</rt></ruby><rt>たつみ</rt></ruby>後",
+            "前<ruby>外<ruby>内<rt>うち</rt></ruby></ruby>後",
+            "<ruby><ruby><ruby>猫<rt>ねこ</rt></ruby><rt>ネコ</rt></ruby><rt>cat</rt></ruby>",
+            "<ruby>漢<rt><ruby>か<rt>K</rt></ruby></rt></ruby>",
+        ]
+        for input in nestedCases {
+            let projection = projectRubyText(input)
+            XCTAssertEqual(projection.surface, input, input)
+            XCTAssertEqual(projection.reading, input, input)
+            XCTAssertFalse(projection.containsRuby, input)
+            let components = rubyTextComponents(in: input)
+            XCTAssertEqual(components.map(\.source), [input], input)
+            XCTAssertEqual(components.map(\.surface), [input], input)
+            XCTAssertEqual(components.map(\.reading), [nil], input)
+        }
+
+        // A valid ruby following a balanced nested ruby is still projected cleanly.
+        let nestedThenValid = "前<ruby>漢<ruby>字<rt>じ</rt></ruby><rt>かんじ</rt></ruby>と<ruby>犬<rt>いぬ</rt></ruby>後"
+        let projection = projectRubyText(nestedThenValid)
+        XCTAssertEqual(projection.surface, "前<ruby>漢<ruby>字<rt>じ</rt></ruby><rt>かんじ</rt></ruby>と犬後")
+        XCTAssertEqual(projection.reading, "前<ruby>漢<ruby>字<rt>じ</rt></ruby><rt>かんじ</rt></ruby>といぬ後")
+        XCTAssertTrue(projection.containsRuby)
+        let components = rubyTextComponents(in: nestedThenValid)
+        XCTAssertEqual(components.map(\.source).joined(), nestedThenValid)
+        XCTAssertEqual(components.map(\.surface).joined(), projection.surface)
+        XCTAssertEqual(components.map { $0.reading ?? $0.surface }.joined(), projection.reading)
+
+        // An unclosed outer <ruby> prefix does not swallow a later valid <ruby>.
+        let unclosedPrefix = "前<ruby>壊れ <ruby>犬<rt>いぬ</rt></ruby>後"
+        let unclosedProjection = projectRubyText(unclosedPrefix)
+        XCTAssertEqual(unclosedProjection.surface, "前<ruby>壊れ 犬後")
+        XCTAssertEqual(unclosedProjection.reading, "前<ruby>壊れ いぬ後")
+        XCTAssertTrue(unclosedProjection.containsRuby)
+
+        // An unclosed comment inside a nested <ruby> fails closed rather than treating
+        // </ruby> tokens inside the comment as real closers.
+        let nestedUnclosedComment = "<ruby>漢<ruby><!-- unclosed </ruby></ruby><ruby>犬<rt>いぬ</rt></ruby>"
+        let nestedCommentProjection = projectRubyText(nestedUnclosedComment)
+        XCTAssertEqual(nestedCommentProjection.surface, "<ruby>漢<ruby><!-- unclosed </ruby></ruby>犬")
+        XCTAssertEqual(nestedCommentProjection.reading, "<ruby>漢<ruby><!-- unclosed </ruby></ruby>いぬ")
+        XCTAssertTrue(nestedCommentProjection.containsRuby)
+    }
 }
