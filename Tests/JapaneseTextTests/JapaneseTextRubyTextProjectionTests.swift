@@ -9,6 +9,7 @@ final class JapaneseTextRubyTextProjectionTests: XCTestCase {
             "<ruby class='mnb-src'>猫<rt>ねこ</rt></ruby>後",
             "<ruby>猫</ruby>と｜犬《いぬ》", "か｜\u{3099}字《がじ》",
             "｜丽《れい》｜丸《まる》", "｜葛《かつ》\u{E0100}",
+            "<ruby>振<rt>ふ</rt>り<rt/>仮名<rt>がな</rt></ruby>",
         ] {
             let components = rubyTextComponents(in: text)
             let projection = projectRubyText(text)
@@ -144,5 +145,30 @@ final class JapaneseTextRubyTextProjectionTests: XCTestCase {
         XCTAssertEqual(selfClosingOnly.surface, "<ruby>漢<rt/></ruby>")
         XCTAssertEqual(selfClosingOnly.reading, "<ruby>漢<rt/></ruby>")
         XCTAssertFalse(selfClosingOnly.containsRuby)
+
+        let selfClosingRTClosesOpenReading = projectRubyText("<ruby>漢<rt>かん<rt/>字</ruby>")
+        XCTAssertEqual(selfClosingRTClosesOpenReading.surface, "漢字")
+        XCTAssertEqual(selfClosingRTClosesOpenReading.reading, "かん字")
+        XCTAssertTrue(selfClosingRTClosesOpenReading.containsRuby)
+
+        let selfClosingRTResetsOpenRP = projectRubyText("<ruby>漢<rp>(<rt/>字<rt>じ</rt></ruby>")
+        XCTAssertEqual(selfClosingRTResetsOpenRP.surface, "漢字")
+        XCTAssertEqual(selfClosingRTResetsOpenRP.reading, "漢じ")
+        XCTAssertTrue(selfClosingRTResetsOpenRP.containsRuby)
+
+        let selfClosingRBClosesOpenReading = projectRubyText("<ruby>漢<rt>かん<rb/>字</ruby>")
+        XCTAssertEqual(selfClosingRBClosesOpenReading.surface, "漢字")
+        XCTAssertEqual(selfClosingRBClosesOpenReading.reading, "かん字")
+        XCTAssertTrue(selfClosingRBClosesOpenReading.containsRuby)
+
+        let selfClosingRBResetsOpenRP = projectRubyText("<ruby>漢<rt>かん<rp>(<rb/>字</ruby>")
+        XCTAssertEqual(selfClosingRBResetsOpenRP.surface, "漢字")
+        XCTAssertEqual(selfClosingRBResetsOpenRP.reading, "かん字")
+        XCTAssertTrue(selfClosingRBResetsOpenRP.containsRuby)
+
+        let selfClosingRPClosesOpenReading = projectRubyText("<ruby>漢<rt>かん<rp/>字</ruby>")
+        XCTAssertEqual(selfClosingRPClosesOpenReading.surface, "漢字")
+        XCTAssertEqual(selfClosingRPClosesOpenReading.reading, "かん字")
+        XCTAssertTrue(selfClosingRPClosesOpenReading.containsRuby)
     }
 }
