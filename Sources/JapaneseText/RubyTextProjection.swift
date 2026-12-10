@@ -325,7 +325,7 @@ private func htmlRubyMatch(
                     reading: reading
                 )
             case .rubyBase:
-                if !tag.isClosing && !tag.isSelfClosing {
+                if !tag.isClosing {
                     // HTML5 allows omitting </rt> and </rp> before the next <rb>.
                     closeOpenReading()
                     readingParenthesisDepth = 0
@@ -352,6 +352,9 @@ private func htmlRubyMatch(
                     // HTML5 allows omitting </rt> and </rp> before the next <rp>.
                     closeOpenReading()
                     readingParenthesisDepth = 1
+                } else {
+                    closeOpenReading()
+                    readingParenthesisDepth = 0
                 }
             case .other:
                 break
