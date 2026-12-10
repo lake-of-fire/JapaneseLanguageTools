@@ -339,6 +339,10 @@ private func htmlRubyMatch(
                     closeOpenReading()
                     readingParenthesisDepth = 0
                     readingDepth = 1
+                } else {
+                    closeOpenReading()
+                    readingParenthesisDepth = 0
+                    flushPendingBase()
                 }
             case .readingParenthesis:
                 if tag.isClosing {
