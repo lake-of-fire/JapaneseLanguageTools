@@ -134,5 +134,15 @@ final class JapaneseTextRubyTextProjectionTests: XCTestCase {
         XCTAssertEqual(emptyOnly.surface, "<ruby>漢<rt></rt></ruby>")
         XCTAssertEqual(emptyOnly.reading, "<ruby>漢<rt></rt></ruby>")
         XCTAssertFalse(emptyOnly.containsRuby)
+
+        let selfClosingEmptyReading = projectRubyText("<ruby>振<rt>ふ</rt>り<rt/>仮名<rt>がな</rt></ruby>")
+        XCTAssertEqual(selfClosingEmptyReading.surface, "振り仮名")
+        XCTAssertEqual(selfClosingEmptyReading.reading, "ふりがな")
+        XCTAssertTrue(selfClosingEmptyReading.containsRuby)
+
+        let selfClosingOnly = projectRubyText("<ruby>漢<rt/></ruby>")
+        XCTAssertEqual(selfClosingOnly.surface, "<ruby>漢<rt/></ruby>")
+        XCTAssertEqual(selfClosingOnly.reading, "<ruby>漢<rt/></ruby>")
+        XCTAssertFalse(selfClosingOnly.containsRuby)
     }
 }
