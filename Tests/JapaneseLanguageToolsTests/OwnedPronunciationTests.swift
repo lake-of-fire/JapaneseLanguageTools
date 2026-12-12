@@ -7,6 +7,65 @@ import XCTest
 
 final class OwnedPronunciationTests: XCTestCase {
     @MainActor
+    func testAutomaticSpeechPausesAreOwnedAndDoNotCancelExplicitListen() async throws {
+        let tts = makeTTS()
+        defer {
+            tts.cancelSpeechRequestForTesting()
+            ManabiSpokenAudioSession.resetForTesting()
+        }
+        let first = NSObject()
+        let second = NSObject()
+        tts.setAutomaticSpeechPaused(true, by: first)
+        tts.setAutomaticSpeechPaused(true, by: first)
+        tts.setAutomaticSpeechPaused(true, by: second)
+        tts.setAutomaticSpeechPaused(false, by: first)
+        XCTAssertTrue(tts.isAutomaticSpeechPaused)
+
+        var starts = 0
+        tts.synthesizedSpeechStartOverride = { _ in starts += 1 }
+        let id = tts.startPronunciation(expression: "よみ") { _ in }
+        let preparation = try XCTUnwrap(tts.speechRequestTaskForTesting)
+        await preparation.value
+        tts.setAutomaticSpeechPaused(true, by: second)
+        XCTAssertTrue(tts.isPlaying)
+        XCTAssertEqual(starts, 1)
+        tts.cancelPronunciation(id)
+        tts.setAutomaticSpeechPaused(false, by: second)
+        XCTAssertFalse(tts.isAutomaticSpeechPaused)
+    }
+
+#if os(macOS)
+    @MainActor
+    func testRecordedPlaybackStopsAutomaticSpeechAndSuppressesNewLookupsUntilRelease() async {
+        let defaults = UserDefaults.standard
+        let enabled = defaults.object(forKey: "ttsEnabled")
+        let paused = defaults.object(forKey: "ttsTemporarilyPaused")
+        let tts = makeTTS()
+        defer {
+            tts.cancelSpeechRequestForTesting()
+            defaults.set(enabled, forKey: "ttsEnabled")
+            defaults.set(paused, forKey: "ttsTemporarilyPaused")
+            ManabiSpokenAudioSession.resetForTesting()
+        }
+        defaults.set(true, forKey: "ttsEnabled")
+        defaults.set(false, forKey: "ttsTemporarilyPaused")
+        let owner = NSObject()
+        var starts = 0
+        tts.synthesizedSpeechStartOverride = { _ in starts += 1 }
+        await tts.speakJapaneseIfUnmuted(expression: "よみ")
+        XCTAssertTrue(tts.isPlaying)
+        tts.setAutomaticSpeechPaused(true, by: owner)
+        XCTAssertFalse(tts.isPlaying)
+        XCTAssertEqual(ManabiSpokenAudioSession.activeLeaseCountForTesting, 0)
+        await tts.speakJapaneseIfUnmuted(expression: "つぎ")
+        XCTAssertEqual(starts, 1)
+        tts.setAutomaticSpeechPaused(false, by: owner)
+        await tts.speakJapaneseIfUnmuted(expression: "さいご")
+        XCTAssertEqual(starts, 2)
+    }
+#endif
+
+    @MainActor
     func testCancellingQueuedRequestNeverStartsAndFinishesOnce() async throws {
         let tts = makeTTS()
         defer { ManabiSpokenAudioSession.resetForTesting() }

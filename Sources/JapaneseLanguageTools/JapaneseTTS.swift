@@ -157,6 +157,7 @@ public class JapaneseTTS: NSObject, ObservableObject {
 
     private struct SpeechRequest {
         let id = UUID()
+        let isAutomatic: Bool
         let onFinish: (@MainActor (UUID) -> Void)?
 
         @MainActor
@@ -177,6 +178,8 @@ public class JapaneseTTS: NSObject, ObservableObject {
     private var speechRequestTask: Task<Void, Never>?
     @MainActor
     private var activeSpeechRequest: SpeechRequest?
+    @MainActor
+    private lazy var automaticSpeechPauses = NSHashTable<AnyObject>(options: [.weakMemory, .objectPointerPersonality])
     @MainActor
     private var activeSpeechRequestID: UUID? { activeSpeechRequest?.id }
     @MainActor
@@ -280,7 +283,7 @@ public class JapaneseTTS: NSObject, ObservableObject {
     @MainActor
     private func refreshIsEnabled() -> Bool {
         let playing = isPublishingPlayingState ? pendingPlayingState : isPlaying
-        let enabled = Self.ttsEnabled() && !playing
+        let enabled = Self.ttsEnabled() && !playing && !isAutomaticSpeechPaused
         isEnabled = enabled
         return enabled
     }
@@ -318,6 +321,25 @@ public class JapaneseTTS: NSObject, ObservableObject {
     public static func unpauseTts() {
         UserDefaults.standard.set(false, forKey: "ttsTemporarilyPaused")
     }
+
+    @MainActor
+    public var isAutomaticSpeechPaused: Bool {
+        automaticSpeechPauses.anyObject != nil
+    }
+
+    /// A player owns its pause only for the lifetime of its playback. Explicit
+    /// Listen requests remain available even when automatic lookup speech is held.
+    @MainActor
+    public func setAutomaticSpeechPaused(_ paused: Bool, by owner: AnyObject) {
+        if paused {
+            automaticSpeechPauses.add(owner)
+            if let request = activeSpeechRequest, request.isAutomatic {
+                cancelPronunciation(request.id)
+            }
+        } else {
+            automaticSpeechPauses.remove(owner)
+        }
+    }
     
     @MainActor
     private func resetPronunciationPlayback() {
@@ -336,11 +358,11 @@ public class JapaneseTTS: NSObject, ObservableObject {
     }
 
     @MainActor
-    private func beginSpeechRequest(onFinish: (@MainActor (UUID) -> Void)? = nil) -> UUID {
+    private func beginSpeechRequest(isAutomatic: Bool = false, onFinish: (@MainActor (UUID) -> Void)? = nil) -> UUID {
         let previous = activeSpeechRequest
         speechRequestTask?.cancel()
         speechRequestTask = nil
-        let request = SpeechRequest(onFinish: onFinish)
+        let request = SpeechRequest(isAutomatic: isAutomatic, onFinish: onFinish)
         activeSpeechRequest = request
         resetPronunciationPlayback()
         previous?.notifyFinished()
@@ -366,8 +388,8 @@ public class JapaneseTTS: NSObject, ObservableObject {
 
     @MainActor
     public func speakJapaneseIfUnmuted(expression: String, readingKana: String? = nil) async {
-        guard refreshIsEnabled(), !Task.isCancelled else { return }
-        let requestID = beginSpeechRequest()
+        guard refreshIsEnabled(), !isAutomaticSpeechPaused, !Task.isCancelled else { return }
+        let requestID = beginSpeechRequest(isAutomatic: true)
         await performSpeakJapanese(
             expression: expression,
             readingKana: readingKana,
