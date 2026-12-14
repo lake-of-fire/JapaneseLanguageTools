@@ -519,6 +519,7 @@ public extension String {
             
             // Small tsu (sokuon) -> hold for next syllable
             if ch == "っ" {
+                flushPendingSokuon()
                 pendingSokuon = true
                 i = src.index(after: i)
                 continue

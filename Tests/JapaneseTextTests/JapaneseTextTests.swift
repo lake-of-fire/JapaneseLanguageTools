@@ -353,10 +353,14 @@ final class JapaneseTextTests: XCTestCase {
             ("あっ猫か", "axtu猫ka"),
             ("あっーか", "axtuuka"),
             ("っ！か", "xtu!ka"),
+            ("っっ", "xtuxtu"),
+            ("っっか", "xtukka"),
         ]
         for (kana, expected) in romajiCases {
             XCTAssertEqual(kana.withKanaToRomaji, expected, kana)
         }
+        XCTAssertEqual("っっ".withKanaToRomaji.withRomajiToHiragana, "っっ")
+        XCTAssertEqual("っっか".withKanaToRomaji.withRomajiToHiragana, "っっか")
 
         let hepburnCases: [(String, String)] = [
             ("あっ！か", "at!ka"),
