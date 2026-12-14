@@ -135,10 +135,12 @@ public extension String {
         var str = self
         var n: Int = 0
         while str.count >= 2 && n < str.count - 1 {
-            let strL = String(str[str.startIndex ..< str.index(str.startIndex, offsetBy: n)])
-            let strC = String(str[str.index(str.startIndex, offsetBy: n) ..< str.index(str.startIndex, offsetBy: n + 2)])
-            let strR = String(str[str.index(str.startIndex, offsetBy: n + 2) ..< str.endIndex])
-            str = strL + Self.nCheck(strC) + strR
+            let start = str.index(str.startIndex, offsetBy: n)
+            let mid = str.index(start, offsetBy: 2)
+            let strL = String(str[str.startIndex ..< start])
+            let strC = String(str[start ..< mid])
+            let strR = String(str[mid ..< str.endIndex])
+            str = strL + Self.nCheck(strC, next: strR.first) + strR
             n += 1
         }
         n = 0
@@ -162,16 +164,19 @@ public extension String {
         return str
     }
     
-    private static func nCheck(_ str: String) -> String {
+    private static func nCheck(_ str: String, next: Character? = nil) -> String {
         switch str.lowercased() {
-        case "na": return str
-        case "ni": return str
-        case "nu": return str
-        case "ne": return str
-        case "no": return str
-        case "ny": return str
-        case "n'", "nn": return "ん"
-        default: return str
+        case "na", "ni", "nu", "ne", "no", "ny":
+            return str
+        case "n'":
+            return "ん"
+        case "nn":
+            if let next = next?.lowercased(), ["a", "i", "u", "e", "o", "y"].contains(next) {
+                return "ん" + String(str.last!)
+            }
+            return "ん"
+        default:
+            return str
         }
     }
     
@@ -491,12 +496,19 @@ public extension String {
         var out = ""
         var i = src.startIndex
         var pendingSokuon = false
+
+        func flushPendingSokuon() {
+            guard pendingSokuon else { return }
+            out += "xtu"
+            pendingSokuon = false
+        }
         
         while i < src.endIndex {
             let ch = src[i]
             
             // Prolonged sound mark: repeat previous vowel (e.g., スーパー -> suupaa). If none, drop the mark.
             if ch == "ー" {
+                flushPendingSokuon()
                 // Repeat the previous vowel (e.g., スーパー -> suupaa). If none, drop the mark.
                 if let v = out.last(where: { "aeiouAEIOU".contains($0) }) {
                     out.append(v)
@@ -514,6 +526,7 @@ public extension String {
             
             // 'n' syllable
             if ch == "ん" {
+                flushPendingSokuon()
                 // Look ahead to decide between "n" and "n'"
                 if let first = Self.peekNextRomajiFirst(hiragana: src, from: src.index(after: i)),
                    "aiueoyAIUEOY".contains(first) {
@@ -527,6 +540,7 @@ public extension String {
             
             // Punctuation and zenkaku symbols back to ASCII
             if let mapped = Self.kanaPunctToAscii[ch] {
+                flushPendingSokuon()
                 out += mapped
                 i = src.index(after: i)
                 continue
@@ -561,12 +575,13 @@ public extension String {
             }
             
             // Unknown character (kanji/latin/etc.) – emit as-is
+            flushPendingSokuon()
             out.append(ch)
             i = src.index(after: i)
         }
         
         // Trailing sokuon with no following kana (rare) -> "xtu" for symmetry with forward mapping.
-        if pendingSokuon { out += "xtu" }
+        flushPendingSokuon()
 
         if out.localizedCaseInsensitiveContains("hixtu") || out.localizedCaseInsensitiveContains("hitsha") {
             debugPrint("# HIXTU", "legacy-output-contains-bad-sokuon", [
@@ -590,10 +605,17 @@ public extension String {
         var i = src.startIndex
         var pendingSokuon = false
 
+        func flushPendingSokuon() {
+            guard pendingSokuon else { return }
+            out += Self.trailingBeginnerHepburnSokuonFallback(after: out)
+            pendingSokuon = false
+        }
+
         while i < src.endIndex {
             let ch = src[i]
 
             if ch == "ー" {
+                flushPendingSokuon()
                 if let v = out.last(where: { "aeiouAEIOU".contains($0) }) {
                     out.append(v)
                 }
@@ -608,6 +630,7 @@ public extension String {
             }
 
             if ch == "ん" {
+                flushPendingSokuon()
                 if let first = Self.peekNextBeginnerHepburnRomajiFirst(hiragana: src, from: src.index(after: i)),
                    "aiueoyAIUEOY".contains(first) {
                     out += "n'"
@@ -619,6 +642,7 @@ public extension String {
             }
 
             if let mapped = Self.kanaPunctToAscii[ch] {
+                flushPendingSokuon()
                 out += mapped
                 i = src.index(after: i)
                 continue
@@ -650,14 +674,12 @@ public extension String {
                 continue
             }
 
+            flushPendingSokuon()
             out.append(ch)
             i = src.index(after: i)
         }
 
-        if pendingSokuon {
-            let fallback = Self.trailingBeginnerHepburnSokuonFallback(after: out)
-            out += fallback
-        }
+        flushPendingSokuon()
 
         if out.localizedCaseInsensitiveContains("hixtu") || out.localizedCaseInsensitiveContains("hitsha") {
             debugPrint("# HIXTU", "output-contains-bad-sokuon", [
@@ -802,7 +824,7 @@ public extension String {
     // Split ruby annotations can leave sokuon at the end of the local reading
     // (e.g. 筆/者 as ひっ/しゃ). Avoid exposing IME-style `xtu` to beginners.
     private static func trailingBeginnerHepburnSokuonFallback(after romaji: String) -> String {
-        guard let last = romaji.last else { return "" }
+        guard let last = romaji.last, last.isASCII && last.isLetter else { return "" }
         switch last {
         case "a", "i", "u", "e", "o", "A", "I", "U", "E", "O":
             return "t"

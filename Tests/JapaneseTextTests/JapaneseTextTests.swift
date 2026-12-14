@@ -320,6 +320,59 @@ final class JapaneseTextTests: XCTestCase {
         XCTAssertEqual("kyo".withRomajiToHiragana, "きょ")
     }
 
+    func testRomajiToHiraganaDoubleNBeforeVowelsYAndEdgeCases() {
+        let cases: [(String, String)] = [
+            ("minna", "みんな"),
+            ("onna", "おんな"),
+            ("konnichiwa", "こんにちわ"),
+            ("zannen", "ざんねん"),
+            ("annai", "あんない"),
+            ("konnyaku", "こんにゃく"),
+            ("nna", "んな"),
+            ("nnna", "んな"),
+            ("konnnichiwa", "こんにちわ"),
+            ("nn", "ん"),
+            ("honn", "ほん"),
+            ("honnto", "ほんと"),
+            ("nnn", "んん"),
+            ("kon'ya", "こんや"),
+            ("kan'i", "かんい"),
+            ("MINNA", "みんな"),
+        ]
+        for (romaji, expected) in cases {
+            XCTAssertEqual(romaji.withRomajiToHiragana, expected, romaji)
+        }
+    }
+
+    func testSokuonFlushesAtNonGeminableBoundaries() {
+        let romajiCases: [(String, String)] = [
+            ("あっ！か", "axtu!ka"),
+            ("っん", "xtun"),
+            ("あっん", "axtun"),
+            ("あっ か", "axtu ka"),
+            ("あっ猫か", "axtu猫ka"),
+            ("あっーか", "axtuuka"),
+            ("っ！か", "xtu!ka"),
+        ]
+        for (kana, expected) in romajiCases {
+            XCTAssertEqual(kana.withKanaToRomaji, expected, kana)
+        }
+
+        let hepburnCases: [(String, String)] = [
+            ("あっ！か", "at!ka"),
+            ("っん", "n"),
+            ("あっん", "atn"),
+            ("あっ か", "at ka"),
+            ("あっ猫か", "at猫ka"),
+            ("あっーか", "ataka"),
+            ("っ！か", "!ka"),
+            ("！っ！", "!!"),
+        ]
+        for (kana, expected) in hepburnCases {
+            XCTAssertEqual(kana.withKanaToBeginnerHepburnRomaji, expected, kana)
+        }
+    }
+
     func testRendakuVariationsHandlesNormalAndBridgedStrings() {
         XCTAssertEqual(rendakuVariations(wordKana: "はな", accumulatedOutputText: "生け"), ["ばな", "ぱな"])
         let bridged = NSString(string: "かわ") as String

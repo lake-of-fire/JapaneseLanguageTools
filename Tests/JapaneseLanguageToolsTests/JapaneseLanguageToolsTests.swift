@@ -410,6 +410,86 @@ final class JapaneseLanguageToolsTests: XCTestCase {
         XCTAssertEqual(ManabiSpokenAudioSession.activeLeaseCountForTesting, 0)
     }
 
+    @MainActor
+    func testSupersededAndDuplicateDownloadsCleanUpTemporaryFiles() async throws {
+        ManabiSpokenAudioSession.resetForTesting()
+        defer { ManabiSpokenAudioSession.resetForTesting() }
+        configureAudioSessionForTesting()
+
+        let supersededExpression = "temp-cleanup-superseded-\(UUID().uuidString)"
+        let supersededTempURL = try makeTemporaryAudioFile()
+        let supersededCacheURL = try pronunciationCacheURL(expression: supersededExpression, reading: "よみ")
+        defer {
+            try? FileManager.default.removeItem(at: supersededTempURL)
+            try? FileManager.default.removeItem(at: supersededCacheURL)
+        }
+
+        let tts = JapaneseTTS()
+        tts.synthesizedSpeechVoiceResolverOverride = { nil }
+        var resumeDownload: CheckedContinuation<URL, Error>?
+        let firstDownloadStarted = expectation(description: "superseded download started")
+        let replacementStarted = expectation(description: "replacement synthesis started")
+        tts.pronunciationAudioURLResolver = { expression, _ in
+            URL(string: "https://example.com/\(expression).mp3")
+        }
+        tts.pronunciationAudioDownloader = .init { _ in
+            try await withCheckedThrowingContinuation { continuation in
+                resumeDownload = continuation
+                firstDownloadStarted.fulfill()
+            }
+        }
+        tts.synthesizedSpeechStartOverride = { _ in replacementStarted.fulfill() }
+
+        tts.speakJapanese(expression: supersededExpression, readingKana: "よみ")
+        await fulfillment(of: [firstDownloadStarted], timeout: 1)
+        tts.speakJapanese(expression: "replacement", readingKana: nil)
+        await fulfillment(of: [replacementStarted], timeout: 1)
+
+        let supersededFinished = expectation(description: "superseded download finished")
+        tts.speechRequestCompletionOverride = { supersededFinished.fulfill() }
+        try XCTUnwrap(resumeDownload).resume(returning: supersededTempURL)
+        await fulfillment(of: [supersededFinished], timeout: 1)
+        tts.speechRequestCompletionOverride = nil
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: supersededTempURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: supersededCacheURL.path))
+
+        // Duplicate download where the cache file already exists before download finishes.
+        let duplicateExpression = "temp-cleanup-duplicate-\(UUID().uuidString)"
+        let duplicateTempURL = try makeTemporaryAudioFile()
+        let duplicateCacheURL = try pronunciationCacheURL(expression: duplicateExpression, reading: "よみ")
+        defer {
+            try? FileManager.default.removeItem(at: duplicateTempURL)
+            try? FileManager.default.removeItem(at: duplicateCacheURL)
+        }
+
+        let duplicateDownloadStarted = expectation(description: "duplicate download started")
+        let duplicatePlaybackStarted = expectation(description: "duplicate playback started")
+        let duplicateRequestFinished = expectation(description: "duplicate request finished")
+        tts.pronunciationAudioDownloader = .init { _ in
+            try await withCheckedThrowingContinuation { continuation in
+                resumeDownload = continuation
+                duplicateDownloadStarted.fulfill()
+            }
+        }
+        tts.recordedAudioPlaybackOverride = { url, _, _, _, _ in
+            XCTAssertEqual(url, duplicateCacheURL)
+            duplicatePlaybackStarted.fulfill()
+        }
+        tts.speechRequestCompletionOverride = { duplicateRequestFinished.fulfill() }
+
+        tts.speakJapanese(expression: duplicateExpression, readingKana: "よみ")
+        await fulfillment(of: [duplicateDownloadStarted], timeout: 1)
+        let existingBytes = Data([1, 2, 3])
+        try existingBytes.write(to: duplicateCacheURL)
+        try XCTUnwrap(resumeDownload).resume(returning: duplicateTempURL)
+        await fulfillment(of: [duplicatePlaybackStarted, duplicateRequestFinished], timeout: 1)
+        tts.speechRequestCompletionOverride = nil
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: duplicateTempURL.path))
+        XCTAssertEqual(try Data(contentsOf: duplicateCacheURL), existingBytes)
+    }
+
     private func makeTemporaryAudioFile() throws -> URL {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString)
