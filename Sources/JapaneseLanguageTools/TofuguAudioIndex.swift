@@ -1,71 +1,38 @@
 import Foundation
-import GRDB
-import SQLiteData
 
-@Table("tofugu_audio_index")
-private struct TofuguAudioIndexRow: Hashable, Codable, Sendable {
-    @Column(primaryKey: true)
-    var term: String
-    var values_csv: String
-}
-
+/// In-memory lookup table for Tofugu pronunciation audio tracks loaded from the bundled TSV index.
 public enum TofuguAudioIndex {
-    private static let dbQueue: DatabaseQueue? = {
-        guard let url = Bundle.module.url(forResource: "tofugu-audio-index", withExtension: "sqlite") else {
-            return nil
-        }
+    private static let audioBaseURLPrefix = "https://manabi.io/media/audio/tofugu/"
+    private static let estimatedEntryCount = 6_500
 
-        var configuration = Configuration()
-        configuration.readonly = true
-        configuration.maximumReaderCount = 1
-        configuration.prepareDatabase { db in
-            try db.execute(sql: "PRAGMA query_only=ON;")
-            try db.execute(sql: "PRAGMA mmap_size=67108864;")
-            try db.execute(sql: "PRAGMA cache_size=-10000;")
+    private static let entries: [String: String] = {
+        guard let url = Bundle.module.url(forResource: "tofugu-audio-index", withExtension: "tsv"),
+              let content = try? String(contentsOf: url, encoding: .utf8) else {
+            return [:]
         }
-
-        return try? DatabaseQueue(path: url.path, configuration: configuration)
+        var map: [String: String] = [:]
+        map.reserveCapacity(estimatedEntryCount)
+        content.enumerateLines { line, _ in
+            guard let tabIndex = line.firstIndex(of: "\t") else { return }
+            let term = String(line[..<tabIndex])
+            let valuesCSV = String(line[line.index(after: tabIndex)...])
+            map[term] = valuesCSV
+        }
+        return map
     }()
 
     public static func audioURL(term: String, readingKana: String) -> URL? {
-        guard let dbQueue else {
-            return nil
-        }
-
-        let valuesCSV: String?
-        do {
-            valuesCSV = try dbQueue.read { db in
-                try String.fetchOne(
-                    db,
-                    sql: """
-                        SELECT "values_csv"
-                        FROM "tofugu_audio_index"
-                        WHERE "term" = ?
-                        LIMIT 1
-                        """,
-                    arguments: [term]
-                )
-            }
-        } catch {
-            return nil
-        }
-
-        guard let valuesCSV else {
-            return nil
-        }
-
-        let values = valuesCSV.split(separator: ",").map(String.init)
-        guard values.contains(readingKana) else {
+        guard let valuesCSV = entries[term],
+              valuesCSV.split(separator: ",").contains(Substring(readingKana)) else {
             return nil
         }
 
         let filename = "\(term)【\(readingKana)】.mp3"
-        guard let escaped = "https://manabi.io/media/audio/tofugu/\(filename)"
-            .addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed),
-              let url = URL(string: escaped) else {
+        guard let escaped = "\(audioBaseURLPrefix)\(filename)"
+            .addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed) else {
             return nil
         }
 
-        return url
+        return URL(string: escaped)
     }
 }

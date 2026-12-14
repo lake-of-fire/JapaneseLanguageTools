@@ -437,4 +437,25 @@ final class JapaneseLanguageToolsTests: XCTestCase {
         ManabiSpokenAudioSession.deactivationOverrideForTesting = {}
     }
 #endif
+
+    func testTofuguAudioIndexLookupFromTSV() {
+        let single = TofuguAudioIndex.audioURL(term: "お兄さん", readingKana: "おにいさん")
+        XCTAssertNotNil(single)
+        XCTAssertEqual(single?.scheme, "https")
+        XCTAssertEqual(single?.host, "manabi.io")
+        XCTAssertTrue(single?.absoluteString.hasSuffix(".mp3") == true)
+
+        // Multi-reading term ("人" -> "にん,ひと")
+        XCTAssertNotNil(TofuguAudioIndex.audioURL(term: "人", readingKana: "にん"))
+        XCTAssertNotNil(TofuguAudioIndex.audioURL(term: "人", readingKana: "ひと"))
+        XCTAssertNil(TofuguAudioIndex.audioURL(term: "人", readingKana: "じん"))
+
+        // Canonical NFC/NFD equivalence ("時" -> "し\u{3099},とき")
+        XCTAssertNotNil(TofuguAudioIndex.audioURL(term: "時", readingKana: "じ"))
+        XCTAssertNotNil(TofuguAudioIndex.audioURL(term: "時", readingKana: "とき"))
+
+        // Missing term / empty reading
+        XCTAssertNil(TofuguAudioIndex.audioURL(term: "存在しない語彙テスト", readingKana: "そんざい"))
+        XCTAssertNil(TofuguAudioIndex.audioURL(term: "人", readingKana: ""))
+    }
 }

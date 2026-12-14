@@ -14,10 +14,6 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/lake-of-fire/Mute.git", branch: "master"),
-        // SQLiteData 1.9+ and StructuredQueries 0.35+ require iOS 16.
-        .package(url: "https://github.com/pointfreeco/sqlite-data.git", exact: "1.8.2"),
-        .package(url: "https://github.com/pointfreeco/swift-structured-queries", exact: "0.34.0"),
-        .package(url: "https://github.com/swiftlang/swift-syntax", exact: "603.0.1"),
     ],
     targets: [
         .target(name: "JapaneseText"),
@@ -27,12 +23,10 @@ let package = Package(
             dependencies: [
                 "JapaneseText",
                 .product(name: "Mute", package: "Mute"),
-                .product(name: "SQLiteData", package: "sqlite-data"),
             ],
             resources: [
-                .copy("Resources/tofugu-audio-index.sqlite"),
-            ],
-            linkerSettings: []
+                .copy("Resources/tofugu-audio-index.tsv"),
+            ]
         ),
         .testTarget(
             name: "JapaneseLanguageToolsTests",
