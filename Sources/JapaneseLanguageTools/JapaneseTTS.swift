@@ -602,6 +602,7 @@ extension JapaneseTTS {
             loadAndPlayAudio(url: localAudioPath, readingKana: readingKana, synthesisReadingKana: synthesisReadingKana, requestID: requestID)
         } else {
             let temporaryURL = try await pronunciationAudioDownloader.download(remoteAudioURL)
+            defer { try? FileManager.default.removeItem(at: temporaryURL) }
             try Task.checkCancellation()
             guard activeSpeechRequestID == requestID else { throw CancellationError() }
             if !FileManager.default.fileExists(atPath: localAudioPath.path) {

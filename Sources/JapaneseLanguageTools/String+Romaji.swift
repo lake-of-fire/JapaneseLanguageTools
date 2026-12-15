@@ -503,12 +503,19 @@ public extension String {
         var out = ""
         var i = src.startIndex
         var pendingSokuon = false
+
+        func flushPendingSokuon() {
+            guard pendingSokuon else { return }
+            out += "xtu"
+            pendingSokuon = false
+        }
         
         while i < src.endIndex {
             let ch = src[i]
             
             // Prolonged sound mark: repeat previous vowel (e.g., スーパー -> suupaa). If none, drop the mark.
             if ch == "ー" {
+                flushPendingSokuon()
                 // Repeat the previous vowel (e.g., スーパー -> suupaa). If none, drop the mark.
                 if let v = out.last(where: { "aeiouAEIOU".contains($0) }) {
                     out.append(v)
@@ -519,6 +526,7 @@ public extension String {
             
             // Small tsu (sokuon) -> hold for next syllable
             if ch == "っ" {
+                flushPendingSokuon()
                 pendingSokuon = true
                 i = src.index(after: i)
                 continue
@@ -526,6 +534,7 @@ public extension String {
             
             // 'n' syllable
             if ch == "ん" {
+                flushPendingSokuon()
                 // Look ahead to decide between "n" and "n'"
                 if let first = Self.peekNextRomajiFirst(hiragana: src, from: src.index(after: i)),
                    "aiueoyAIUEOY".contains(first) {
@@ -539,6 +548,7 @@ public extension String {
             
             // Punctuation and zenkaku symbols back to ASCII
             if let mapped = Self.kanaPunctToAscii[ch] {
+                flushPendingSokuon()
                 out += mapped
                 i = src.index(after: i)
                 continue
@@ -573,12 +583,13 @@ public extension String {
             }
             
             // Unknown character (kanji/latin/etc.) – emit as-is
+            flushPendingSokuon()
             out.append(ch)
             i = src.index(after: i)
         }
         
         // Trailing sokuon with no following kana (rare) -> "xtu" for symmetry with forward mapping.
-        if pendingSokuon { out += "xtu" }
+        flushPendingSokuon()
 
         if out.localizedCaseInsensitiveContains("hixtu") || out.localizedCaseInsensitiveContains("hitsha") {
             debugPrint("# HIXTU", "legacy-output-contains-bad-sokuon", [
@@ -602,10 +613,17 @@ public extension String {
         var i = src.startIndex
         var pendingSokuon = false
 
+        func flushPendingSokuon() {
+            guard pendingSokuon else { return }
+            out += Self.trailingBeginnerHepburnSokuonFallback(after: out)
+            pendingSokuon = false
+        }
+
         while i < src.endIndex {
             let ch = src[i]
 
             if ch == "ー" {
+                flushPendingSokuon()
                 if let v = out.last(where: { "aeiouAEIOU".contains($0) }) {
                     out.append(v)
                 }
@@ -620,6 +638,7 @@ public extension String {
             }
 
             if ch == "ん" {
+                flushPendingSokuon()
                 if let first = Self.peekNextBeginnerHepburnRomajiFirst(hiragana: src, from: src.index(after: i)),
                    "aiueoyAIUEOY".contains(first) {
                     out += "n'"
@@ -631,6 +650,7 @@ public extension String {
             }
 
             if let mapped = Self.kanaPunctToAscii[ch] {
+                flushPendingSokuon()
                 out += mapped
                 i = src.index(after: i)
                 continue
@@ -662,14 +682,12 @@ public extension String {
                 continue
             }
 
+            flushPendingSokuon()
             out.append(ch)
             i = src.index(after: i)
         }
 
-        if pendingSokuon {
-            let fallback = Self.trailingBeginnerHepburnSokuonFallback(after: out)
-            out += fallback
-        }
+        flushPendingSokuon()
 
         if out.localizedCaseInsensitiveContains("hixtu") || out.localizedCaseInsensitiveContains("hitsha") {
             debugPrint("# HIXTU", "output-contains-bad-sokuon", [
@@ -814,7 +832,7 @@ public extension String {
     // Split ruby annotations can leave sokuon at the end of the local reading
     // (e.g. 筆/者 as ひっ/しゃ). Avoid exposing IME-style `xtu` to beginners.
     private static func trailingBeginnerHepburnSokuonFallback(after romaji: String) -> String {
-        guard let last = romaji.last else { return "" }
+        guard let last = romaji.last, last.isASCII && last.isLetter else { return "" }
         switch last {
         case "a", "i", "u", "e", "o", "A", "I", "U", "E", "O":
             return "t"
