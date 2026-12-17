@@ -42,6 +42,7 @@ private enum RubyTextHTMLTagName {
     case ruby
     case rubyBase
     case reading
+    case readingContainer
     case readingParenthesis
     case other
 }
@@ -84,6 +85,7 @@ private enum RubyTextProjectionUTF8 {
     static let ruby = Array("ruby".utf8)
     static let rubyBaseTag = Array("rb".utf8)
     static let readingTag = Array("rt".utf8)
+    static let readingContainerTag = Array("rtc".utf8)
     static let readingParenthesisTag = Array("rp".utf8)
     static let commentStart = Array("<!--".utf8)
     static let commentEnd = Array("-->".utf8)
@@ -218,6 +220,8 @@ private func rubyTextHTMLTag(
         name = .rubyBase
     } else if rubyTextTagNameEquals(RubyTextProjectionUTF8.readingTag, in: bytes, range: nameRange) {
         name = .reading
+    } else if rubyTextTagNameEquals(RubyTextProjectionUTF8.readingContainerTag, in: bytes, range: nameRange) {
+        name = .readingContainer
     } else if rubyTextTagNameEquals(
         RubyTextProjectionUTF8.readingParenthesisTag,
         in: bytes,
@@ -356,6 +360,19 @@ private func rubyTextHTMLTag(
     return nil
 }
 
+// A literal pipe on one line cannot introduce ruby on the next. Check scalar
+// boundaries in the existing UTF-8 scan so that literal gaps stay byte exact.
+private func isRubyLineBreak(in bytes: UnsafeBufferPointer<UInt8>, at index: Int) -> Bool {
+    switch bytes[index] {
+    case 0x0A...0x0D: return true
+    case 0xC2: return index + 1 < bytes.count && bytes[index + 1] == 0x85
+    case 0xE2:
+        return index + 2 < bytes.count && bytes[index + 1] == 0x80
+            && (bytes[index + 2] == 0xA8 || bytes[index + 2] == 0xA9)
+    default: return false
+    }
+}
+
 private func aozoraRubyMatch(
     in bytes: UnsafeBufferPointer<UInt8>,
     at startIndex: Int
@@ -373,6 +390,8 @@ private func aozoraRubyMatch(
     var readingTagStart = surfaceStart
     while !rubyTextBytesMatch(RubyTextProjectionUTF8.readingStart, in: bytes, at: readingTagStart) {
         guard readingTagStart < bytes.count,
+              !isRubyLineBreak(in: bytes, at: readingTagStart),
+              !rubyTextBytesMatch(RubyTextProjectionUTF8.readingEnd, in: bytes, at: readingTagStart),
               !rubyTextBytesMatch(RubyTextProjectionUTF8.annotationStart, in: bytes, at: readingTagStart) else {
             return nil
         }
@@ -385,6 +404,7 @@ private func aozoraRubyMatch(
     var readingEnd = readingStart
     while !rubyTextBytesMatch(RubyTextProjectionUTF8.readingEnd, in: bytes, at: readingEnd) {
         guard readingEnd < bytes.count,
+              !isRubyLineBreak(in: bytes, at: readingEnd),
               !rubyTextBytesMatch(RubyTextProjectionUTF8.readingStart, in: bytes, at: readingEnd),
               !rubyTextBytesMatch(RubyTextProjectionUTF8.annotationStart, in: bytes, at: readingEnd) else {
             return nil
@@ -436,6 +456,10 @@ private func nestedHTMLRubySpanEnd(
     return nil
 }
 
+private enum RubyReadingContainer {
+    case plain, grouped, alternate
+}
+
 private func htmlRubyMatch(
     in bytes: UnsafeBufferPointer<UInt8>,
     at startIndex: Int
@@ -464,16 +488,19 @@ private func htmlRubyMatch(
     var readingDepth = 0
     var readingParenthesisDepth = 0
     var hasAnyNonEmptyReading = false
+    var container: RubyReadingContainer?
+    var primaryReadingChosen = false
     var index = openingTag.endIndex
 
-    func closeOpenReading() {
-        guard readingDepth > 0 else { return }
+    func closeOpenReading(includingPlainContainer: Bool = false) {
+        guard readingDepth > 0 || (includingPlainContainer && container == .plain) else { return }
         readingDepth = 0
         if !currentReading.isEmpty {
             reading.append(contentsOf: currentReading)
             currentReading.removeAll(keepingCapacity: true)
             pendingBase.removeAll(keepingCapacity: true)
             hasAnyNonEmptyReading = true
+            primaryReadingChosen = true
         } else {
             flushPendingBase()
         }
@@ -483,6 +510,14 @@ private func htmlRubyMatch(
         guard !pendingBase.isEmpty else { return }
         reading.append(contentsOf: pendingBase)
         pendingBase.removeAll(keepingCapacity: true)
+    }
+
+    func closeContainer() {
+        // A primary RTC can hold plain text or a sequence of RTs. In the
+        // latter case only RT content counts, never indentation between tags.
+        closeOpenReading(includingPlainContainer: true)
+        readingParenthesisDepth = 0
+        container = nil
     }
 
     while index < bytes.count {
@@ -510,8 +545,7 @@ private func htmlRubyMatch(
                     }
                     return .none
                 }
-                closeOpenReading()
-                readingParenthesisDepth = 0
+                closeContainer()
                 flushPendingBase()
                 guard !surface.isEmpty,
                       hasAnyNonEmptyReading,
@@ -526,10 +560,25 @@ private func htmlRubyMatch(
             case .rubyBase:
                 if !tag.isClosing {
                     // HTML5 allows omitting </rt> and </rp> before the next <rb>.
-                    closeOpenReading()
-                    readingParenthesisDepth = 0
+                    closeContainer()
+                }
+            case .readingContainer:
+                if tag.isClosing && container == nil { return .none }
+                closeContainer()
+                if !tag.isClosing {
+                    // Direct RT readings take priority. Subsequent RTCs are
+                    // alternate annotations, not part of either projection.
+                    if !tag.isSelfClosing {
+                        container = primaryReadingChosen ? .alternate : .plain
+                    }
+                    primaryReadingChosen = true
                 }
             case .reading:
+                if container == .alternate { break }
+                if container == .plain {
+                    currentReading.removeAll(keepingCapacity: true)
+                    container = .grouped
+                }
                 if tag.isClosing {
                     guard readingDepth > 0 else { return .none }
                     closeOpenReading()
@@ -544,6 +593,7 @@ private func htmlRubyMatch(
                     flushPendingBase()
                 }
             case .readingParenthesis:
+                if container == .alternate { break }
                 if tag.isClosing {
                     guard readingParenthesisDepth > 0 else { return .none }
                     readingParenthesisDepth -= 1
@@ -563,9 +613,12 @@ private func htmlRubyMatch(
         }
 
         if readingParenthesisDepth == 0 {
-            if readingDepth > 0 {
+            if readingDepth > 0 || container == .plain {
                 currentReading.append(bytes[index])
-            } else {
+            } else if container == nil {
+                // A new base can have its own primary RTC. Whitespace between
+                // alternate groups alone does not start another base.
+                if !rubyTextIsASCIIWhitespace(bytes[index]) { primaryReadingChosen = false }
                 surface.append(bytes[index])
                 pendingBase.append(bytes[index])
             }

@@ -110,6 +110,56 @@ final class JapaneseTextRubyTextProjectionTests: XCTestCase {
         XCTAssertTrue(projection.containsRuby)
     }
 
+    func testBrokenPipeRubyCannotConsumeLiteralTextOrTheNextLine() {
+        var literals = ["｜項目》猫《ねこ》"]
+        for gap in ["\n", "\r", "\r\n", "\u{0B}", "\u{0C}", "\u{85}", "\u{2028}", "\u{2029}"] {
+            literals += ["｜項目\(gap)猫《ねこ》", "｜猫《ね\(gap)こ》"]
+        }
+        for literal in literals {
+            let input = literal + "｜犬《いぬ》"
+            let projection = projectRubyText(input)
+            XCTAssertEqual(projection.surface, literal + "犬")
+            XCTAssertEqual(projection.reading, literal + "いぬ")
+            XCTAssertFalse(projectRubyText(literal).containsRuby)
+            let components = rubyTextComponents(in: input, includingHTML: false)
+            XCTAssertEqual(components.map(\.source), [literal, "｜犬《いぬ》"])
+            XCTAssertEqual(components.map(\.reading), [nil, "いぬ"])
+        }
+    }
+
+    func testReadingContainersKeepOnlyThePrimaryRubyReading() {
+        for markup in [
+            "<ruby>漢<rt>かん</rt>字<rt>じ</rt><rtc>kanji</rtc></ruby>",
+            "<ruby>漢字<rt>かんじ<rtc><rt>kan</rt><rt>ji</rt></rtc></ruby>",
+            "<ruby>漢字<rtc>かんじ</rtc><rtc>kanji</rtc></ruby>",
+            "<ruby>漢字<RTC class='reading'><em>かんじ</em></RTC></ruby>",
+            "<ruby>漢字<rtc>\n<rt>かん</rt> <rt>じ</rt>\n</rtc><rtc><rt>kanji</rt></rtc></ruby>",
+            "<ruby>漢字<rtc><rt>かん<rt>じ<rtc><rt>kanji</ruby>",
+            "<ruby>漢字<rtc><rp>(</rp>かんじ<rp>)</rp></rtc></ruby>",
+            "<ruby>漢字<rt>かんじ</rt><rtc/><rtc>kanji</rtc></ruby>",
+            "<ruby><rb>漢</rb><rtc><rt>かん</rt></rtc><rb>字</rb><rtc><rt>じ</rt></rtc></ruby>",
+            "<ruby>漢<rt>かん</rt>字<rtc>じ</rtc><rtc>ji</rtc></ruby>",
+        ] {
+            let projection = projectRubyText("前" + markup + "後")
+            XCTAssertEqual(projection.surface, "前漢字後", markup)
+            XCTAssertEqual(projection.reading, "前かんじ後", markup)
+            let parts = rubyTextComponents(in: markup)
+            XCTAssertEqual(parts.map(\.source), [markup])
+            XCTAssertEqual(parts.map(\.surface), ["漢字"])
+            XCTAssertEqual(parts.map(\.reading), ["かんじ"])
+        }
+    }
+
+    func testEmptyOrUnmatchedReadingContainerPreservesTheOriginalMarkup() {
+        for markup in ["<ruby>漢字<rtc></rtc></ruby>", "<ruby>漢字<rtc/></ruby>",
+                       "<ruby>漢字<rt>かんじ</rt></rtc></ruby>"] {
+            let projection = projectRubyText(markup)
+            XCTAssertEqual(projection.surface, markup)
+            XCTAssertEqual(projection.reading, markup)
+            XCTAssertFalse(projection.containsRuby)
+        }
+    }
+
     func testHTMLRubyPreservesUnannotatedBaseAndHTML5OmittedClosingTags() {
         let trailingBase = projectRubyText("<ruby>漢<rt>かん</rt>字</ruby>")
         XCTAssertEqual(trailingBase.surface, "漢字")
