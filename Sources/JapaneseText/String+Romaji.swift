@@ -486,213 +486,93 @@ public extension String {
         }
     }
     
-    /// Converts Hiragana **and** Katakana to romaji.
-    /// - Notes:
-    ///   - Mirrors the same scheme accepted by `withRomajiToHiragana` so round‑trips are predictable.
-    ///   - Prefers Nihon-shiki style forms used in this file’s forward mapping (e.g. `si/ti/tu`, `sya/tya`).
-    ///   - Handles sokuon (っ) by doubling the following consonant, chōonpu (ー) as `-`, and `ん` as `n` or `n'` before vowels/`y`.
+    /// Uses the spellings accepted by the romaji input converter.
     var withKanaToRomaji: String {
-        let src = Self.normalizeToHiragana(self)
-        var out = ""
-        var i = src.startIndex
-        var pendingSokuon = false
-
-        func flushPendingSokuon() {
-            guard pendingSokuon else { return }
-            out += "xtu"
-            pendingSokuon = false
-        }
-        
-        while i < src.endIndex {
-            let ch = src[i]
-            
-            // Prolonged sound mark: repeat previous vowel (e.g., スーパー -> suupaa). If none, drop the mark.
-            if ch == "ー" {
-                flushPendingSokuon()
-                // Repeat the previous vowel (e.g., スーパー -> suupaa). If none, drop the mark.
-                if let v = out.last(where: { "aeiouAEIOU".contains($0) }) {
-                    out.append(v)
-                }
-                i = src.index(after: i)
-                continue
-            }
-            
-            // Small tsu (sokuon) -> hold for next syllable
-            if ch == "っ" {
-                flushPendingSokuon()
-                pendingSokuon = true
-                i = src.index(after: i)
-                continue
-            }
-            
-            // 'n' syllable
-            if ch == "ん" {
-                flushPendingSokuon()
-                // Look ahead to decide between "n" and "n'"
-                if let first = Self.peekNextRomajiFirst(hiragana: src, from: src.index(after: i)),
-                   "aiueoyAIUEOY".contains(first) {
-                    out += "n'"
-                } else {
-                    out += "n"
-                }
-                i = src.index(after: i)
-                continue
-            }
-            
-            // Punctuation and zenkaku symbols back to ASCII
-            if let mapped = Self.kanaPunctToAscii[ch] {
-                flushPendingSokuon()
-                out += mapped
-                i = src.index(after: i)
-                continue
-            }
-            
-            // Try two-char kana sequences first (yoon & special digraphs)
-            var consumed = false
-            if let j = src.index(i, offsetBy: 1, limitedBy: src.endIndex), j < src.endIndex {
-                let two = String(src[i...j])
-                if var romaji = Self.kanaToRomajiTwo[two] {
-                    if pendingSokuon {
-                        romaji = Self.applySokuon(to: romaji)
-                        pendingSokuon = false
-                    }
-                    out += romaji
-                    i = src.index(after: j)
-                    consumed = true
-                }
-            }
-            if consumed { continue }
-            
-            // Single kana
-            let one = String(ch)
-            if var romaji = Self.kanaToRomajiOne[one] {
-                if pendingSokuon {
-                    romaji = Self.applySokuon(to: romaji)
-                    pendingSokuon = false
-                }
-                out += romaji
-                i = src.index(after: i)
-                continue
-            }
-            
-            // Unknown character (kanji/latin/etc.) – emit as-is
-            flushPendingSokuon()
-            out.append(ch)
-            i = src.index(after: i)
-        }
-        
-        // Trailing sokuon with no following kana (rare) -> "xtu" for symmetry with forward mapping.
-        flushPendingSokuon()
-
-        if out.localizedCaseInsensitiveContains("hixtu") || out.localizedCaseInsensitiveContains("hitsha") {
-            debugPrint("# HIXTU", "legacy-output-contains-bad-sokuon", [
-                "input": self,
-                "normalized": src,
-                "output": out
-            ])
-        }
-        
-        return out
+        romanizedKana(beginner: false)
     }
 
-    /// Converts Hiragana **and** Katakana to beginner-facing Hepburn romaji.
-    /// - Notes:
-    ///   - Uses familiar learner spellings such as `shi`, `chi`, `tsu`, `fu`, and `ji`.
-    ///   - Does not use macrons: long vowels repeat the previous vowel (`がっこう` -> `gakkou`, `コーヒー` -> `koohii`).
-    ///   - Uses an apostrophe for `ん` before vowels and `y` (`んあ` -> `n'a`, `んや` -> `n'ya`).
+    /// Uses learner spellings such as shi, chi, tsu, fu and ji.
     var withKanaToBeginnerHepburnRomaji: String {
+        romanizedKana(beginner: true)
+    }
+
+    private func romanizedKana(beginner: Bool) -> String {
         let src = Self.normalizeToHiragana(self)
+        let singles = beginner ? Self.kanaToBeginnerHepburnRomajiOne : Self.kanaToRomajiOne
+        let pairs = beginner ? Self.kanaToBeginnerHepburnRomajiTwo : Self.kanaToRomajiTwo
         var out = ""
-        var i = src.startIndex
         var pendingSokuon = false
+        var lastVowel: Character?
+
+        // Use the same longest match for nasal lookahead and actual output.
+        func syllable(at i: String.Index) -> (text: String, end: String.Index)? {
+            guard i < src.endIndex else { return nil }
+            let next = src.index(after: i)
+            if next < src.endIndex, let pair = pairs[String(src[i...next])] {
+                return (pair, src.index(after: next))
+            }
+            guard let single = singles[String(src[i])] else { return nil }
+            return (single, next)
+        }
 
         func flushPendingSokuon() {
             guard pendingSokuon else { return }
-            out += Self.trailingBeginnerHepburnSokuonFallback(after: out)
+            if beginner {
+                out += Self.trailingBeginnerHepburnSokuonFallback(after: out)
+            } else {
+                out += "xtu"
+                lastVowel = "u"
+            }
             pendingSokuon = false
         }
 
+        var i = src.startIndex
         while i < src.endIndex {
             let ch = src[i]
-
+            let next = src.index(after: i)
             if ch == "ー" {
                 flushPendingSokuon()
-                if let v = out.last(where: { "aeiouAEIOU".contains($0) }) {
-                    out.append(v)
-                }
-                i = src.index(after: i)
-                continue
-            }
-
-            if ch == "っ" {
+                if let lastVowel { out.append(lastVowel) }
+            } else if ch == "っ" {
+                // A run of small tsu represents one pause for learners.
+                if !beginner { flushPendingSokuon() }
                 pendingSokuon = true
-                i = src.index(after: i)
-                continue
-            }
-
-            if ch == "ん" {
+            } else if ch == "ん" {
                 flushPendingSokuon()
-                if let first = Self.peekNextBeginnerHepburnRomajiFirst(hiragana: src, from: src.index(after: i)),
-                   "aiueoyAIUEOY".contains(first) {
-                    out += "n'"
-                } else {
-                    out += "n"
+                out.append("n")
+                // The input converter treats nn as a single nasal. Separate
+                // consecutive ん while keeping spellings such as minna.
+                if !beginner && next < src.endIndex && src[next] == "ん" {
+                    out.append("'")
+                } else if let first = syllable(at: next)?.text.first, "aiueoy".contains(first) {
+                    out.append("'")
                 }
-                i = src.index(after: i)
-                continue
-            }
-
-            if let mapped = Self.kanaPunctToAscii[ch] {
-                flushPendingSokuon()
-                out += mapped
-                i = src.index(after: i)
-                continue
-            }
-
-            var consumed = false
-            if let j = src.index(i, offsetBy: 1, limitedBy: src.endIndex), j < src.endIndex {
-                let two = String(src[i...j])
-                if var romaji = Self.kanaToBeginnerHepburnRomajiTwo[two] {
-                    if pendingSokuon {
-                        romaji = Self.applySokuon(to: romaji)
+            } else if let (text, end) = syllable(at: i) {
+                if pendingSokuon, let first = text.first {
+                    // A doubled n would be read as ん instead of っ.
+                    if "aeiou".contains(first) || (!beginner && first == "n") {
+                        flushPendingSokuon()
+                    } else {
+                        out.append(first)
                         pendingSokuon = false
                     }
-                    out += romaji
-                    i = src.index(after: j)
-                    consumed = true
                 }
-            }
-            if consumed { continue }
-
-            let one = String(ch)
-            if var romaji = Self.kanaToBeginnerHepburnRomajiOne[one] {
-                if pendingSokuon {
-                    romaji = Self.applySokuon(to: romaji)
-                    pendingSokuon = false
-                }
-                out += romaji
-                i = src.index(after: i)
+                out += text
+                // All kana syllable spellings in these tables end in a vowel.
+                lastVowel = text.last
+                i = end
                 continue
+            } else {
+                flushPendingSokuon()
+                out += Self.kanaPunctToAscii[ch] ?? String(ch)
+                lastVowel = nil
             }
-
-            flushPendingSokuon()
-            out.append(ch)
-            i = src.index(after: i)
+            i = next
         }
-
         flushPendingSokuon()
-
-        if out.localizedCaseInsensitiveContains("hixtu") || out.localizedCaseInsensitiveContains("hitsha") {
-            debugPrint("# HIXTU", "output-contains-bad-sokuon", [
-                "input": self,
-                "normalized": src,
-                "output": out
-            ])
-        }
-
         return out
     }
-    
+
     // MARK: - Kana -> Romaji tables (mirror forward mapping choices)
     
     private static let kanaToRomajiTwo: [String: String] = {
@@ -811,17 +691,6 @@ public extension String {
         "　":" "
     ]
     
-    // Apply sokuon by doubling the first consonant; if none, fall back to "xtu".
-    private static func applySokuon(to romaji: String) -> String {
-        guard let idx = romaji.firstIndex(where: { $0.isLetter }) else { return "xtu" + romaji }
-        let c = romaji[idx]
-        if "aeiouAEIOU".contains(c) {
-            return "xtu" + romaji
-        } else {
-            return String(c) + romaji
-        }
-    }
-
     // Split ruby annotations can leave sokuon at the end of the local reading
     // (e.g. 筆/者 as ひっ/しゃ). Avoid exposing IME-style `xtu` to beginners.
     private static func trailingBeginnerHepburnSokuonFallback(after romaji: String) -> String {
@@ -859,28 +728,5 @@ public extension String {
 
             return String(decoding: out, as: UTF8.self)
         }
-    }
-    
-    // Peek the first romaji character of the next kana chunk (for deciding "n'").
-    private static func peekNextRomajiFirst(hiragana: String, from idx: String.Index) -> Character? {
-        guard idx < hiragana.endIndex else { return nil }
-        if let j = hiragana.index(idx, offsetBy: 1, limitedBy: hiragana.endIndex), j < hiragana.endIndex {
-            let two = String(hiragana[idx...j])
-            if let r = kanaToRomajiTwo[two], let f = r.first { return f }
-        }
-        let one = String(hiragana[idx])
-        if let r = kanaToRomajiOne[one], let f = r.first { return f }
-        return nil
-    }
-
-    private static func peekNextBeginnerHepburnRomajiFirst(hiragana: String, from idx: String.Index) -> Character? {
-        guard idx < hiragana.endIndex else { return nil }
-        if let j = hiragana.index(idx, offsetBy: 1, limitedBy: hiragana.endIndex), j < hiragana.endIndex {
-            let two = String(hiragana[idx...j])
-            if let r = kanaToBeginnerHepburnRomajiTwo[two], let f = r.first { return f }
-        }
-        let one = String(hiragana[idx])
-        if let r = kanaToBeginnerHepburnRomajiOne[one], let f = r.first { return f }
-        return nil
     }
 }
