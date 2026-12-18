@@ -272,6 +272,14 @@ final class JapaneseTextTests: XCTestCase {
         XCTAssertEqual("plain-ASCII_123".asciiRepresentation, "plain-ASCII_123")
     }
 
+    func testFromAsciiRepresentationRejectsTruncatedAndSignedEscapes() {
+        XCTAssertEqual("\\\\U41".fromAsciiRepresentation(), "\\\\U41")
+        XCTAssertEqual("\\\\U0000".fromAsciiRepresentation(), "\\\\U0000")
+        XCTAssertEqual("\\\\U+0000041".fromAsciiRepresentation(), "\\\\U+0000041")
+        XCTAssertEqual("A\\\\U000096E8\\\\U41".fromAsciiRepresentation(), "A雨\\\\U41")
+        XCTAssertEqual("\\\\U00000041".fromAsciiRepresentation(), "A")
+    }
+
     func testTrailingSokuonEdgeCase() {
         XCTAssertEqual("あっ".withKanaToRomaji, "axtu")
     }
@@ -371,6 +379,7 @@ final class JapaneseTextTests: XCTestCase {
             ("あっーか", "ataka"),
             ("っ！か", "!ka"),
             ("！っ！", "!!"),
+            ("あっっか", "akka"),
         ]
         for (kana, expected) in hepburnCases {
             XCTAssertEqual(kana.withKanaToBeginnerHepburnRomaji, expected, kana)

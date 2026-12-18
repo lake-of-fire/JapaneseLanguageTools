@@ -490,6 +490,113 @@ final class JapaneseLanguageToolsTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: duplicateCacheURL), existingBytes)
     }
 
+    @MainActor
+    func testSpeakJapaneseIfUnmutedReplacesActivePlaybackWithoutDisablingTTS() async throws {
+#if targetEnvironment(simulator)
+        throw XCTSkip("ttsEnabled() is intentionally disabled on simulator")
+#else
+        ManabiSpokenAudioSession.resetForTesting()
+        defer { ManabiSpokenAudioSession.resetForTesting() }
+        configureAudioSessionForTesting()
+
+        let previousEnabled = UserDefaults.standard.object(forKey: "ttsEnabled")
+        let previousPaused = UserDefaults.standard.object(forKey: "ttsTemporarilyPaused")
+        defer {
+            if let previousEnabled {
+                UserDefaults.standard.set(previousEnabled, forKey: "ttsEnabled")
+            } else {
+                UserDefaults.standard.removeObject(forKey: "ttsEnabled")
+            }
+            if let previousPaused {
+                UserDefaults.standard.set(previousPaused, forKey: "ttsTemporarilyPaused")
+            } else {
+                UserDefaults.standard.removeObject(forKey: "ttsTemporarilyPaused")
+            }
+        }
+        UserDefaults.standard.set(true, forKey: "ttsEnabled")
+        UserDefaults.standard.set(false, forKey: "ttsTemporarilyPaused")
+
+        let tts = JapaneseTTS()
+        tts.synthesizedSpeechVoiceResolverOverride = { nil }
+        var utterances = [AVSpeechUtterance]()
+        tts.synthesizedSpeechStartOverride = { utterances.append($0) }
+
+        await tts.speakJapaneseIfUnmuted(expression: "いぬ", readingKana: nil)
+        XCTAssertTrue(tts.isPlaying)
+        XCTAssertTrue(tts.isEnabled)
+        XCTAssertEqual(utterances.map(\.speechString), ["イヌ"])
+
+        // Invoking speakJapaneseIfUnmuted while already playing must replace
+        // the active pronunciation instead of dropping it and flipping isEnabled.
+        await tts.speakJapaneseIfUnmuted(expression: "ねこ", readingKana: nil)
+        XCTAssertTrue(tts.isPlaying)
+        XCTAssertTrue(tts.isEnabled)
+        XCTAssertEqual(utterances.map(\.speechString), ["イヌ", "ネコ"])
+
+        tts.handleSynthesizedUtteranceEvent(try XCTUnwrap(utterances.last))
+        XCTAssertFalse(tts.isPlaying)
+        XCTAssertTrue(tts.isEnabled)
+#endif
+    }
+
+    @MainActor
+    func testRecordedAudioCachesSafelyWhenExpressionOrReadingContainsSlash() async throws {
+        ManabiSpokenAudioSession.resetForTesting()
+        defer { ManabiSpokenAudioSession.resetForTesting() }
+        configureAudioSessionForTesting()
+
+        let expression = "slash/\(UUID().uuidString)"
+        let reading = "えー/びー"
+        let downloaded = try makeTemporaryAudioFile()
+        let expectedCacheURL = try pronunciationCacheURL(expression: expression, reading: reading)
+        defer {
+            try? FileManager.default.removeItem(at: downloaded)
+            try? FileManager.default.removeItem(at: expectedCacheURL)
+        }
+
+        let tts = JapaneseTTS()
+        tts.synthesizedSpeechVoiceResolverOverride = { nil }
+        var synthesizedStarts = 0
+        var playedURL: URL?
+        let playbackStarted = expectation(description: "recorded audio played")
+        tts.pronunciationAudioURLResolver = { _, _ in URL(string: "https://example.com/slash.mp3") }
+        tts.pronunciationAudioDownloader = .init { _ in downloaded }
+        tts.synthesizedSpeechStartOverride = { _ in synthesizedStarts += 1 }
+        tts.recordedAudioPlaybackOverride = { url, _, _, onFinish, _ in
+            playedURL = url
+            playbackStarted.fulfill()
+            onFinish()
+        }
+
+        tts.speakJapanese(expression: expression, readingKana: reading)
+        await fulfillment(of: [playbackStarted], timeout: 1)
+
+        XCTAssertEqual(synthesizedStarts, 0)
+        XCTAssertEqual(playedURL, expectedCacheURL)
+        XCTAssertEqual(expectedCacheURL.deletingLastPathComponent().lastPathComponent, "tofugu")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: expectedCacheURL.path))
+    }
+
+    func testPronunciationCacheFilenameSanitizesSeparatorsAndCapsByteLength() {
+        let normal = JapaneseTTS.pronunciationCacheFilename(expression: "猫", readingKana: "ねこ")
+        XCTAssertEqual(normal, "猫【ねこ】.mp3")
+
+        let unsafe = JapaneseTTS.pronunciationCacheFilename(expression: "../a\\b:c\0", readingKana: "x/y:z")
+        XCTAssertFalse(unsafe.contains("/"))
+        XCTAssertFalse(unsafe.contains("\\"))
+        XCTAssertFalse(unsafe.contains(":"))
+        XCTAssertFalse(unsafe.contains("\0"))
+        XCTAssertTrue(unsafe.hasSuffix(".mp3"))
+
+        let longExpression = String(repeating: "漢", count: 100)
+        let longA = JapaneseTTS.pronunciationCacheFilename(expression: longExpression, readingKana: "かん")
+        let longB = JapaneseTTS.pronunciationCacheFilename(expression: longExpression + "字", readingKana: "かん")
+        XCTAssertLessThanOrEqual(longA.utf8.count, 255)
+        XCTAssertLessThanOrEqual(longB.utf8.count, 255)
+        XCTAssertNotEqual(longA, longB)
+        XCTAssertTrue(longA.hasSuffix(".mp3"))
+    }
+
     private func makeTemporaryAudioFile() throws -> URL {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString)
@@ -508,7 +615,9 @@ final class JapaneseLanguageToolsTests: XCTestCase {
         return directory
             .appendingPathComponent("audio")
             .appendingPathComponent("tofugu")
-            .appendingPathComponent("\(expression)【\(reading)】.mp3")
+            .appendingPathComponent(
+                JapaneseTTS.pronunciationCacheFilename(expression: expression, readingKana: reading)
+            )
     }
 
     @MainActor

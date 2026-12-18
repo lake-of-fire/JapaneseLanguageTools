@@ -6,6 +6,7 @@ import UIKit
 import Speech
 import AVFoundation
 import Combine
+import CryptoKit
 
 struct JapanesePronunciationAudioDownloader {
     var download: (URL) async throws -> URL
@@ -254,7 +255,7 @@ public class JapaneseTTS: NSObject, ObservableObject {
     @discardableResult
     @MainActor
     private func refreshIsEnabled() -> Bool {
-        let enabled = Self.ttsEnabled() && !isPlaying
+        let enabled = Self.ttsEnabled()
         isEnabled = enabled
         return enabled
     }
@@ -461,6 +462,26 @@ public class JapaneseTTS: NSObject, ObservableObject {
 
 extension JapaneseTTS {
     // MARK: Audio player
+
+    nonisolated static func pronunciationCacheFilename(expression: String, readingKana: String) -> String {
+        func sanitizeComponent(_ value: String) -> String {
+            value
+                .replacingOccurrences(of: "/", with: "%2F")
+                .replacingOccurrences(of: "\\", with: "%5C")
+                .replacingOccurrences(of: ":", with: "%3A")
+                .replacingOccurrences(of: "\0", with: "")
+        }
+        let sanitizedExpression = sanitizeComponent(expression)
+        let sanitizedReading = sanitizeComponent(readingKana)
+        let candidate = "\(sanitizedExpression)【\(sanitizedReading)】.mp3"
+        if candidate.utf8.count <= 200 {
+            return candidate
+        }
+        let digest = SHA256.hash(data: Data("\(expression)\0\(readingKana)".utf8))
+            .map { String(format: "%02x", $0) }
+            .joined()
+        return "tts-\(digest).mp3"
+    }
     
     @MainActor
     private func playAudio(
@@ -481,7 +502,7 @@ extension JapaneseTTS {
         // From Apple docs: It's strongly recommended to set AVPlayer's property automaticallyWaitsToMinimizeStalling to false. Not doing so can lead to poor startup times for playback and poor recovery from stalls.
         player.automaticallyWaitsToMinimizeStalling = false
         
-        let filename = "\(expression)【\(readingKana)】.mp3"
+        let filename = Self.pronunciationCacheFilename(expression: expression, readingKana: readingKana)
         let cacheDirectory = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
         let audioDirectory = cacheDirectory.appendingPathComponent("audio").appendingPathComponent("tofugu")
         if (try? !audioDirectory.checkResourceIsReachable()) ?? true {
