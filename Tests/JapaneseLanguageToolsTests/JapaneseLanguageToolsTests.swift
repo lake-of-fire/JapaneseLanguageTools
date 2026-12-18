@@ -897,6 +897,33 @@ final class JapaneseLanguageToolsTests: XCTestCase {
         }
     }
     
+    func testBeginnerSokuonBeforeVowelsUsesTheSameFallbackAsASplitReading() {
+        for (kana, expected) in [("えっうそ", "etuso"), ("アッオ", "ato"), ("っあ", "a")] {
+            XCTAssertEqual(kana.withKanaToBeginnerHepburnRomaji, expected, kana)
+        }
+        XCTAssertEqual("えっうそ".withKanaToRomaji, "extuuso")
+        XCTAssertEqual("まっちゃ".withKanaToBeginnerHepburnRomaji, "maccha")
+    }
+
+    func testLongVowelsStayWithinTheCurrentKanaRun() {
+        let cases = [
+            ("エー、ーオ", "ee,o"), ("イ ー", "i "), ("あ猫ーか", "a猫ka"),
+            ("Aー", "A"), ("キューーー", "kyuuuu"), ("コーヒー", "koohii"),
+        ]
+        for (kana, expected) in cases {
+            XCTAssertEqual(kana.withKanaToRomaji, expected, kana)
+            XCTAssertEqual(kana.withKanaToBeginnerHepburnRomaji, expected, kana)
+        }
+    }
+
+    func testRoundTripDistinguishesRepeatedNasalsAndSmallTsuBeforeN() {
+        for kana in ["んん", "んんあ", "んんな", "んんん", "あっな", "っにゃ", "んっの"] {
+            XCTAssertEqual(kana.withKanaToRomaji.withRomajiToHiragana, kana, kana)
+        }
+        XCTAssertEqual("みんな".withKanaToRomaji, "minna")
+        XCTAssertEqual("こんにゃく".withKanaToRomaji, "konnyaku")
+    }
+
     func testSokuonFlushesAtNonGeminableBoundaries() {
         let romajiCases: [(String, String)] = [
             ("あっ！か", "axtu!ka"),
