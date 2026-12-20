@@ -5,8 +5,8 @@ import AVFoundation
 final class JapaneseLanguageToolsTests: XCTestCase {
     func testTofuguAudioIndexMatchesCanonicalTermAndReadingVariants() throws {
         let recordings = [
-            (term: "ご飯", reading: "ごはん", filename: "こ\u{3099}飯【こ\u{3099}はん】.mp3"),
-            (term: "飛ぶ", reading: "とぶ", filename: "飛ふ\u{3099}【とふ\u{3099}】.mp3")
+            (term: "ご飯", reading: "ごはん", filename: "ご飯【ごはん】.mp3"),
+            (term: "飛ぶ", reading: "とぶ", filename: "飛ぶ【とぶ】.mp3")
         ]
         for recording in recordings {
             for term in [recording.term.precomposedStringWithCanonicalMapping,
@@ -26,7 +26,7 @@ final class JapaneseLanguageToolsTests: XCTestCase {
     func testTofuguAudioIndexRetainsSingleAndMultipleReadings() throws {
         for (term, reading, filename) in [
             ("一", "いち", "一【いち】.mp3"),
-            ("五", "ご", "五【こ\u{3099}】.mp3"),
+            ("五", "ご", "五【ご】.mp3"),
             ("人", "にん", "人【にん】.mp3"),
             ("人", "ひと", "人【ひと】.mp3")
         ] {

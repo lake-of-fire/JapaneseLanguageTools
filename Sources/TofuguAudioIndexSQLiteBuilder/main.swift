@@ -3,61 +3,66 @@ import SQLite3
 
 let SQLITE_TRANSIENT_SWIFT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
-func populateSQLiteFromCSV(csvPath: String, sqlitePath: String) {
-    guard let input = FileHandle(forReadingAtPath: csvPath) else {
-        fputs("Could not open CSV at \(csvPath)\n", stderr)
-        return
-    }
-    defer { input.closeFile() }
+struct IndexError: Error {
+    let message: String
+}
 
-    let data = input.readDataToEndOfFile()
-    guard let text = String(data: data, encoding: .utf8) else {
-        fputs("Failed to decode CSV as UTF-8\n", stderr)
-        return
+func populateSQLiteFromCSV(csvPath: String, sqlitePath: String) throws {
+    let text = try String(contentsOfFile: csvPath, encoding: .utf8)
+    let lines = text.split(whereSeparator: \.isNewline)
+    guard lines.first == "Term,Values", lines.count > 1 else {
+        throw IndexError(message: "Expected a Term,Values header and at least one recording")
     }
 
     var db: OpaquePointer?
-    if sqlite3_open(sqlitePath, &db) != SQLITE_OK {
-        fputs("Failed to create sqlite db\n", stderr)
-        return
-    }
     defer { sqlite3_close(db) }
-
-    sqlite3_exec(db, "PRAGMA journal_mode=OFF;", nil, nil, nil)
-    sqlite3_exec(db, "PRAGMA synchronous=OFF;", nil, nil, nil)
-    sqlite3_exec(db, "DROP TABLE IF EXISTS tofugu_audio_index;", nil, nil, nil)
-    sqlite3_exec(db, "CREATE TABLE tofugu_audio_index (term TEXT PRIMARY KEY, values_csv TEXT NOT NULL);", nil, nil, nil)
-
-    var stmt: OpaquePointer?
-    if sqlite3_prepare_v2(db, "INSERT INTO tofugu_audio_index(term, values_csv) VALUES (?1, ?2);", -1, &stmt, nil) != SQLITE_OK {
-        fputs("Failed to prepare insert\n", stderr)
-        return
-    }
-    defer { sqlite3_finalize(stmt) }
-
-    sqlite3_exec(db, "BEGIN;", nil, nil, nil)
-
-    let lines = text.split(separator: "\n", omittingEmptySubsequences: true)
-    var count = 0
-    for line in lines.dropFirst() {
-        let parts = line.split(separator: ",", maxSplits: 1, omittingEmptySubsequences: false)
-        if parts.count < 2 { continue }
-        let term = String(parts[0])
-        let values = String(parts[1])
-
-        sqlite3_reset(stmt)
-        sqlite3_clear_bindings(stmt)
-        sqlite3_bind_text(stmt, 1, term, -1, SQLITE_TRANSIENT_SWIFT)
-        sqlite3_bind_text(stmt, 2, values, -1, SQLITE_TRANSIENT_SWIFT)
-        if sqlite3_step(stmt) == SQLITE_DONE {
-            count += 1
+    func check(_ result: Int32, expecting expected: Int32 = SQLITE_OK) throws {
+        guard result == expected else {
+            throw IndexError(message: String(cString: sqlite3_errmsg(db)))
         }
     }
+    func execute(_ sql: String) throws {
+        try check(sqlite3_exec(db, sql, nil, nil, nil))
+    }
 
-    sqlite3_exec(db, "COMMIT;", nil, nil, nil)
-    sqlite3_exec(db, "CREATE INDEX IF NOT EXISTS idx_tofugu_term ON tofugu_audio_index(term);", nil, nil, nil)
+    try check(sqlite3_open(sqlitePath, &db))
+    try execute("BEGIN;")
+    try execute("DROP TABLE IF EXISTS tofugu_audio_index;")
+    // The term is the sole lookup key. Store the readings in that same B-tree.
+    try execute("CREATE TABLE tofugu_audio_index (term TEXT PRIMARY KEY, values_csv TEXT NOT NULL) WITHOUT ROWID;")
 
-    print("Wrote \(count) rows to \(sqlitePath)")
+    var stmt: OpaquePointer?
+    let insert = "INSERT INTO tofugu_audio_index(term, values_csv) VALUES (?1, ?2);"
+    try check(sqlite3_prepare_v2(db, insert, -1, &stmt, nil))
+    defer { sqlite3_finalize(stmt) }
+
+    for (offset, line) in lines.dropFirst().enumerated() {
+        let parts = line.split(separator: ",", maxSplits: 1, omittingEmptySubsequences: false)
+        let invalidRow = IndexError(message: "Invalid audio index row \(offset + 2)")
+        guard parts.count == 2, !parts[0].isEmpty, !parts[0].contains("\"") else {
+            throw invalidRow
+        }
+        // The source quotes the second field when it contains multiple readings.
+        var readings = parts[1]
+        if readings.first == "\"", readings.last == "\"" {
+            readings = readings.dropFirst().dropLast()
+        }
+        guard !readings.contains("\""),
+              !readings.split(separator: ",", omittingEmptySubsequences: false).contains(where: \.isEmpty) else {
+            throw invalidRow
+        }
+
+        // Use a single canonical spelling for SQLite's bytewise primary key.
+        let key = String(parts[0]).decomposedStringWithCanonicalMapping
+        try check(sqlite3_bind_text(stmt, 1, key, -1, SQLITE_TRANSIENT_SWIFT))
+        try check(sqlite3_bind_text(stmt, 2, String(readings), -1, SQLITE_TRANSIENT_SWIFT))
+        try check(sqlite3_step(stmt), expecting: SQLITE_DONE)
+        try check(sqlite3_reset(stmt))
+    }
+
+    try execute("COMMIT;")
+    try execute("VACUUM;")
+    print("Wrote \(lines.count - 1) rows to \(sqlitePath)")
 }
 
 let fm = FileManager.default
@@ -67,4 +72,9 @@ let sqlitePath = root
     .appendingPathComponent("Sources/JapaneseLanguageTools/Resources/tofugu-audio-index.sqlite")
     .path
 
-populateSQLiteFromCSV(csvPath: csvPath, sqlitePath: sqlitePath)
+do {
+    try populateSQLiteFromCSV(csvPath: csvPath, sqlitePath: sqlitePath)
+} catch {
+    fputs("Failed to build Tofugu index: \(error)\n", stderr)
+    exit(EXIT_FAILURE)
+}
