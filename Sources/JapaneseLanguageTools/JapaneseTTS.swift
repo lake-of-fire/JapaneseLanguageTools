@@ -490,24 +490,12 @@ extension JapaneseTTS {
         synthesisReadingKana: String,
         requestID: UUID
     ) async throws {
-#if DEBUG
-        let remoteAudioURL = pronunciationAudioURLResolver(expression, readingKana)
-#else
-        let remoteAudioURL = TofuguAudioIndex.audioURL(term: expression, readingKana: readingKana)
-#endif
-        guard let remoteAudioURL else {
-            throw JapaneseTTSError.audioFileDoesNotExist
-        }
-        
         // From Apple docs: It's strongly recommended to set AVPlayer's property automaticallyWaitsToMinimizeStalling to false. Not doing so can lead to poor startup times for playback and poor recovery from stalls.
         player.automaticallyWaitsToMinimizeStalling = false
         
         let filename = Self.pronunciationCacheFilename(expression: expression, readingKana: readingKana)
         let cacheDirectory = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
         let audioDirectory = cacheDirectory.appendingPathComponent("audio").appendingPathComponent("tofugu")
-        if (try? !audioDirectory.checkResourceIsReachable()) ?? true {
-            try FileManager.default.createDirectory(at: audioDirectory, withIntermediateDirectories: true, attributes: nil)
-        }
         let localAudioPath = audioDirectory.appendingPathComponent(filename)
         
         if (try? localAudioPath.checkResourceIsReachable()) ?? false {
@@ -515,11 +503,21 @@ extension JapaneseTTS {
             loadAndPlayAudio(url: localAudioPath, readingKana: readingKana,
                              synthesisReadingKana: synthesisReadingKana, requestID: requestID)
         } else {
+            // Previously cached recordings also work before the index is installed.
+#if DEBUG
+            let remoteAudioURL = pronunciationAudioURLResolver(expression, readingKana)
+#else
+            let remoteAudioURL = TofuguAudioIndex.audioURL(term: expression, readingKana: readingKana)
+#endif
+            guard let remoteAudioURL else {
+                throw JapaneseTTSError.audioFileDoesNotExist
+            }
             let temporaryURL = try await pronunciationAudioDownloader.download(remoteAudioURL)
             defer { try? FileManager.default.removeItem(at: temporaryURL) }
             try Task.checkCancellation()
             guard activeSpeechRequestID == requestID else { throw CancellationError() }
             if !FileManager.default.fileExists(atPath: localAudioPath.path) {
+                try FileManager.default.createDirectory(at: audioDirectory, withIntermediateDirectories: true)
                 do {
                     try FileManager.default.moveItem(at: temporaryURL, to: localAudioPath)
                 } catch {

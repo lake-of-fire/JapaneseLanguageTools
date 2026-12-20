@@ -23,21 +23,11 @@ let package = Package(
             dependencies: [
                 "JapaneseText",
                 .product(name: "Mute", package: "Mute"),
-            ],
-            resources: [
-                .copy("Resources/tofugu-audio-index.tsv"),
             ]
         ),
         .testTarget(
             name: "JapaneseLanguageToolsTests",
             dependencies: ["JapaneseLanguageTools"]
-        ),
-        .executableTarget(
-            name: "TofuguAudioIndexSQLiteBuilder",
-            dependencies: [],
-            linkerSettings: [
-                .linkedLibrary("sqlite3")
-            ]
         )
     ]
 )
