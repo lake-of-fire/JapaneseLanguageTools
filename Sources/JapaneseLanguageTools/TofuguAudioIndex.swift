@@ -27,7 +27,8 @@ public enum TofuguAudioIndex {
             return nil
         }
 
-        let filename = "\(term)【\(readingKana)】.mp3"
+        // The audio server uses NFC filenames, even for decomposed index entries.
+        let filename = "\(term)【\(readingKana)】.mp3".precomposedStringWithCanonicalMapping
         guard let escaped = "\(audioBaseURLPrefix)\(filename)"
             .addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed) else {
             return nil

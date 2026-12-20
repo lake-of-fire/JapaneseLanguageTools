@@ -627,6 +627,26 @@ final class JapaneseLanguageToolsTests: XCTestCase {
     }
 #endif
 
+    func testTofuguAudioIndexMatchesCanonicalTermAndReadingVariants() throws {
+        let recordings = [
+            (term: "ご飯", reading: "ごはん", filename: "ご飯【ごはん】.mp3"),
+            (term: "飛ぶ", reading: "とぶ", filename: "飛ぶ【とぶ】.mp3")
+        ]
+        for recording in recordings {
+            for term in [recording.term.precomposedStringWithCanonicalMapping,
+                         recording.term.decomposedStringWithCanonicalMapping] {
+                for reading in [recording.reading.precomposedStringWithCanonicalMapping,
+                                recording.reading.decomposedStringWithCanonicalMapping] {
+                    let url = try XCTUnwrap(TofuguAudioIndex.audioURL(term: term, readingKana: reading))
+                    XCTAssertEqual(url.scheme, "https")
+                    XCTAssertEqual(url.host, "manabi.io")
+                    // Check bytes: String equality alone accepts either normalization.
+                    XCTAssertEqual(Array(url.lastPathComponent.utf8), Array(recording.filename.utf8))
+                }
+            }
+        }
+    }
+
     func testTofuguAudioIndexLookupFromTSV() {
         let single = TofuguAudioIndex.audioURL(term: "お兄さん", readingKana: "おにいさん")
         XCTAssertNotNil(single)
