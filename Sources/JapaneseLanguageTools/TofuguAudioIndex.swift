@@ -1,51 +1,82 @@
 import Foundation
-import GRDB
 
-public enum TofuguAudioIndex {
-    private static let dbQueue: DatabaseQueue? = {
-        guard let url = Bundle.module.url(forResource: "tofugu-audio-index", withExtension: "sqlite") else {
-            return nil
-        }
+/// A missing index must never delay speech. Reader supplies the verified file
+/// through its download manager. Until it arrives, JapaneseTTS can synthesize.
+@MainActor
+public final class TofuguAudioIndex {
+    private static var shared: TofuguAudioIndex?
+    private let load: @Sendable () async -> Data?
+    private var recordings: TofuguRecordings?
+    private var loading: Task<Void, Never>?
+    private var retryAfter: TimeInterval = 0
 
-        var configuration = Configuration()
-        configuration.readonly = true
-        configuration.maximumReaderCount = 1
-        configuration.prepareDatabase { db in
-            try db.execute(sql: "PRAGMA query_only=ON;")
-            try db.execute(sql: "PRAGMA mmap_size=67108864;")
-            try db.execute(sql: "PRAGMA cache_size=-10000;")
-        }
-
-        return try? DatabaseQueue(path: url.path, configuration: configuration)
-    }()
+    public static func configure(load: @escaping @Sendable () async -> Data?) {
+        let index = TofuguAudioIndex(load: load)
+        shared = index
+        index.prepare()
+    }
 
     public static func audioURL(term: String, readingKana: String) -> URL? {
-        guard let dbQueue else {
-            return nil
-        }
+        shared?.lookup(term: term, readingKana: readingKana)
+    }
 
-        // Match the builder's NFD keys. SQLite compares bytes, unlike Swift String.
-        let key = term.decomposedStringWithCanonicalMapping
-        let valuesCSV = try? dbQueue.read { db in
-            try String.fetchOne(
-                db,
-                sql: "SELECT values_csv FROM tofugu_audio_index WHERE term = ?",
-                arguments: [key]
-            )
-        }
-        guard let valuesCSV,
-              valuesCSV.split(separator: ",").contains(Substring(readingKana)) else {
+    init(load: @escaping @Sendable () async -> Data?) {
+        self.load = load
+    }
+
+    func lookup(term: String, readingKana: String) -> URL? {
+        guard let recordings else {
+            prepare()
             return nil
         }
+        return recordings.audioURL(term: term, readingKana: readingKana)
+    }
+
+    @discardableResult
+    func prepare(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Task<Void, Never>? {
+        if let loading { return loading }
+        guard recordings == nil, now >= retryAfter else { return nil }
+
+        let acquisition = Task.detached(priority: .utility) { [load] () -> TofuguRecordings? in
+            guard let data = await load() else { return nil }
+            return TofuguRecordings(tsv: data)
+        }
+        let task = Task {
+            recordings = await acquisition.value
+            if recordings == nil {
+                retryAfter = ProcessInfo.processInfo.systemUptime + 60
+            }
+            loading = nil
+        }
+        loading = task
+        return task
+    }
+}
+
+struct TofuguRecordings: Sendable {
+    private let entries: [String: String]
+
+    init?(tsv data: Data) {
+        guard let text = String(data: data, encoding: .utf8) else { return nil }
+        var entries: [String: String] = [:]
+        entries.reserveCapacity(6_500)
+        for line in text.split(whereSeparator: \.isNewline) {
+            let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
+            guard fields.count == 2, !fields[0].isEmpty, !fields[1].isEmpty,
+                  entries.updateValue(String(fields[1]), forKey: String(fields[0])) == nil else {
+                return nil
+            }
+        }
+        guard !entries.isEmpty else { return nil }
+        self.entries = entries
+    }
+
+    func audioURL(term: String, readingKana: String) -> URL? {
+        guard let readings = entries[term],
+              readings.split(separator: ",").contains(Substring(readingKana)) else { return nil }
 
         // The audio server uses NFC filenames, even for decomposed index entries.
         let filename = "\(term)【\(readingKana)】.mp3".precomposedStringWithCanonicalMapping
-        guard let escaped = "https://manabi.io/media/audio/tofugu/\(filename)"
-            .addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed),
-              let url = URL(string: escaped) else {
-            return nil
-        }
-
-        return url
+        return URL(string: "https://manabi.io/media/audio/tofugu/")?.appendingPathComponent(filename)
     }
 }

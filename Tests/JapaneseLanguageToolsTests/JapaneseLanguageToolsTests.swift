@@ -3,7 +3,49 @@ import AVFoundation
 @testable import JapaneseLanguageTools
 
 final class JapaneseLanguageToolsTests: XCTestCase {
+    private static let pronunciationTSV = Data("""
+    お兄さん\tおにいさん
+    人\tにん,ひと
+    時\tし\u{3099},とき
+    こ\u{3099}飯\tこ\u{3099}はん
+    飛ふ\u{3099}\tとふ\u{3099}
+    一\tいち
+    五\tこ\u{3099}
+    """.utf8)
+
+    func testMalformedPronunciationIndexIsRejectedAsAWhole() {
+        for invalid in ["", "人", "人\t", "人\tにん\nbroken", "人\tひと\n人\tにん"] {
+            XCTAssertNil(TofuguRecordings(tsv: Data(invalid.utf8)))
+        }
+        XCTAssertNil(TofuguRecordings(tsv: Data([0xff])))
+    }
+
+    @MainActor
+    func testPronunciationIndexFallsBackCoalescesAndRecovers() async {
+        actor Loader {
+            var attempts = 0
+            func load() -> Data? {
+                attempts += 1
+                return attempts == 1 ? nil : Data("人\tにん,ひと".utf8)
+            }
+        }
+        let loader = Loader()
+        let index = TofuguAudioIndex { await loader.load() }
+        let first = index.prepare()
+        XCTAssertNil(index.lookup(term: "人", readingKana: "ひと"))
+        await first?.value
+        XCTAssertNil(index.prepare())
+        XCTAssertNil(index.lookup(term: "人", readingKana: "ひと"))
+        await index.prepare(now: .infinity)?.value
+        XCTAssertNotNil(index.lookup(term: "人", readingKana: "ひと"))
+        XCTAssertNil(index.lookup(term: "人", readingKana: "じん"))
+        XCTAssertNil(index.prepare(now: .infinity))
+        let count = await loader.attempts
+        XCTAssertEqual(count, 2)
+    }
+
     func testTofuguAudioIndexMatchesCanonicalTermAndReadingVariants() throws {
+        let recordingsIndex = try XCTUnwrap(TofuguRecordings(tsv: Self.pronunciationTSV))
         let recordings = [
             (term: "ご飯", reading: "ごはん", filename: "ご飯【ごはん】.mp3"),
             (term: "飛ぶ", reading: "とぶ", filename: "飛ぶ【とぶ】.mp3")
@@ -13,7 +55,7 @@ final class JapaneseLanguageToolsTests: XCTestCase {
                          recording.term.decomposedStringWithCanonicalMapping] {
                 for reading in [recording.reading.precomposedStringWithCanonicalMapping,
                                 recording.reading.decomposedStringWithCanonicalMapping] {
-                    let url = try XCTUnwrap(TofuguAudioIndex.audioURL(term: term, readingKana: reading))
+                    let url = try XCTUnwrap(recordingsIndex.audioURL(term: term, readingKana: reading))
                     XCTAssertEqual(url.scheme, "https")
                     XCTAssertEqual(url.host, "manabi.io")
                     // Check bytes: String equality alone accepts either normalization.
@@ -24,21 +66,23 @@ final class JapaneseLanguageToolsTests: XCTestCase {
     }
 
     func testTofuguAudioIndexRetainsSingleAndMultipleReadings() throws {
+        let recordingsIndex = try XCTUnwrap(TofuguRecordings(tsv: Self.pronunciationTSV))
         for (term, reading, filename) in [
             ("一", "いち", "一【いち】.mp3"),
             ("五", "ご", "五【ご】.mp3"),
             ("人", "にん", "人【にん】.mp3"),
             ("人", "ひと", "人【ひと】.mp3")
         ] {
-            let url = try XCTUnwrap(TofuguAudioIndex.audioURL(term: term, readingKana: reading))
+            let url = try XCTUnwrap(recordingsIndex.audioURL(term: term, readingKana: reading))
             XCTAssertEqual(Array(url.lastPathComponent.utf8), Array(filename.utf8))
         }
     }
 
-    func testTofuguAudioIndexRejectsUnknownTermsAndMismatchedReadings() {
-        XCTAssertNil(TofuguAudioIndex.audioURL(term: "ご飯", readingKana: "めし"))
-        XCTAssertNil(TofuguAudioIndex.audioURL(term: "人", readingKana: "じん"))
-        XCTAssertNil(TofuguAudioIndex.audioURL(term: "not-an-indexed-term", readingKana: "いち"))
+    func testTofuguAudioIndexRejectsUnknownTermsAndMismatchedReadings() throws {
+        let recordingsIndex = try XCTUnwrap(TofuguRecordings(tsv: Self.pronunciationTSV))
+        XCTAssertNil(recordingsIndex.audioURL(term: "ご飯", readingKana: "めし"))
+        XCTAssertNil(recordingsIndex.audioURL(term: "人", readingKana: "じん"))
+        XCTAssertNil(recordingsIndex.audioURL(term: "not-an-indexed-term", readingKana: "いち"))
     }
 
     func testDigitsOnlyIsConsistentAcrossStringProtocolDispatch() {
@@ -247,6 +291,31 @@ final class JapaneseLanguageToolsTests: XCTestCase {
         let utterance = try XCTUnwrap(synthesizedUtterance)
         XCTAssertEqual(utterance.speechString, "シズカデワナイ")
         tts.handleSynthesizedUtteranceEvent(utterance)
+    }
+
+    @MainActor
+    func testCachedRecordingPlaysWithoutAnIndex() async throws {
+        ManabiSpokenAudioSession.resetForTesting()
+        defer { ManabiSpokenAudioSession.resetForTesting() }
+        configureAudioSessionForTesting()
+        let term = UUID().uuidString
+        let cached = try pronunciationCacheURL(expression: term, reading: "よみ")
+        try FileManager.default.createDirectory(at: cached.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data([1]).write(to: cached)
+        defer { try? FileManager.default.removeItem(at: cached) }
+        let tts = JapaneseTTS()
+        tts.pronunciationAudioURLResolver = { _, _ in
+            XCTFail("Cached audio should bypass the pronunciation index")
+            return nil
+        }
+        let played = expectation(description: "local audio")
+        tts.recordedAudioPlaybackOverride = { url, _, _, finished, _ in
+            XCTAssertEqual(url, cached)
+            finished()
+            played.fulfill()
+        }
+        tts.speakJapanese(expression: term, readingKana: "よみ")
+        await fulfillment(of: [played], timeout: 1)
     }
 
     @MainActor
@@ -755,7 +824,7 @@ final class JapaneseLanguageToolsTests: XCTestCase {
         return directory
             .appendingPathComponent("audio")
             .appendingPathComponent("tofugu")
-            .appendingPathComponent("\(expression)【\(reading)】.mp3")
+            .appendingPathComponent(JapaneseTTS.pronunciationCacheFilename(expression: expression, readingKana: reading))
     }
 
     @MainActor

@@ -2,12 +2,30 @@
 
 Japanese text classification, pronunciation and audio helpers used by Manabi Reader.
 
-## Requirements
+## Pronunciation recordings
 
-The current dependency graph requires **Swift 6.4 or later**, including Swift Sharing 2.10.1 and xctest-dynamic-overlay 1.13.1. The manifest retains Swift 5 language mode; its tools-version line describes the manifest API baseline, not the minimum compiler of the complete dependency graph.
+Reader calls `TofuguAudioIndex.configure` with an asynchronous loader for a
+checksum-verified UTF-8 TSV. The loader runs off the main actor. Cached MP3s
+remain available while the index loads. Missing recordings fall back to speech
+synthesis. A later lookup retries a failed load after one minute.
 
-The declared deployment minimums are macOS 15, iOS 15 and watchOS 9. watchOS 9 matches the minimum required by Sharing and the overlay bridge. A deployment declaration is not evidence that each platform has been built or tested.
+The authoring CSV stays outside the package targets. To prepare a new immutable
+asset, run this from the package root in a checkout with Python 3 and Brotli.
 
-SQLiteData stays at 1.8.2 and StructuredQueries at 0.34.0 to retain iOS 15 compatibility. The overlay bridge forwards the legacy IssueReporting products to swift-issue-reporting, avoiding duplicate module targets when composing the graph with Sharing.
+```sh
+python3 - <<'PY'
+import csv, hashlib, pathlib, subprocess
+with open("tofugu-audio-index.csv", encoding="utf-8", newline="") as source:
+    rows = csv.reader(source)
+    assert next(rows) == ["Term", "Values"]
+    data = "".join(f"{term}\t{values}\n" for term, values in sorted(rows)).encode()
+name = f"tofugu-audio-index-{hashlib.sha256(data).hexdigest()}.tsv.br"
+with pathlib.Path(name).open("xb") as target:
+    subprocess.run(["brotli", "-q", "11", "-c"], input=data, stdout=target, check=True)
+print(name, hashlib.sha1(data).hexdigest())
+PY
+```
 
-Run the maintained XCTest suite with `swift test`. The latest qualification covers native macOS Debug; iOS, watchOS and Release qualification remain separate.
+Publish the file under `https://manabi.io/media/audio/tofugu/` and verify the
+expanded bytes before updating the filename and expanded checksum in Reader's
+`PronunciationIndexDownload`. Keep old URLs available for previous releases.

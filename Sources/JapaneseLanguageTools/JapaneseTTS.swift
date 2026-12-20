@@ -6,6 +6,7 @@ import UIKit
 import Speech
 import AVFoundation
 import Combine
+import CryptoKit
 
 struct JapanesePronunciationAudioDownloader {
     var download: (URL) async throws -> URL
@@ -570,6 +571,26 @@ public class JapaneseTTS: NSObject, ObservableObject {
 extension JapaneseTTS {
     // MARK: Audio player
     
+    nonisolated static func pronunciationCacheFilename(expression: String, readingKana: String) -> String {
+        func sanitizeComponent(_ value: String) -> String {
+            value
+                .replacingOccurrences(of: "/", with: "%2F")
+                .replacingOccurrences(of: "\\", with: "%5C")
+                .replacingOccurrences(of: ":", with: "%3A")
+                .replacingOccurrences(of: "\0", with: "")
+        }
+        let sanitizedExpression = sanitizeComponent(expression)
+        let sanitizedReading = sanitizeComponent(readingKana)
+        let candidate = "\(sanitizedExpression)【\(sanitizedReading)】.mp3"
+        if candidate.utf8.count <= 200 {
+            return candidate
+        }
+        let digest = SHA256.hash(data: Data("\(expression)\0\(readingKana)".utf8))
+            .map { String(format: "%02x", $0) }
+            .joined()
+        return "tts-\(digest).mp3"
+    }
+
     @MainActor
     private func playAudio(
         expression: String,
@@ -577,35 +598,33 @@ extension JapaneseTTS {
         synthesisReadingKana: String,
         requestID: UUID
     ) async throws {
-#if DEBUG
-        let remoteAudioURL = pronunciationAudioURLResolver(expression, readingKana)
-#else
-        let remoteAudioURL = TofuguAudioIndex.audioURL(term: expression, readingKana: readingKana)
-#endif
-        guard let remoteAudioURL else {
-            throw JapaneseTTSError.audioFileDoesNotExist
-        }
-        
         // From Apple docs: It's strongly recommended to set AVPlayer's property automaticallyWaitsToMinimizeStalling to false. Not doing so can lead to poor startup times for playback and poor recovery from stalls.
         player.automaticallyWaitsToMinimizeStalling = false
         
-        let filename = "\(expression)【\(readingKana)】.mp3"
+        let filename = Self.pronunciationCacheFilename(expression: expression, readingKana: readingKana)
         let cacheDirectory = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
         let audioDirectory = cacheDirectory.appendingPathComponent("audio").appendingPathComponent("tofugu")
-        if (try? !audioDirectory.checkResourceIsReachable()) ?? true {
-            try FileManager.default.createDirectory(at: audioDirectory, withIntermediateDirectories: true, attributes: nil)
-        }
         let localAudioPath = audioDirectory.appendingPathComponent(filename)
         
         if (try? localAudioPath.checkResourceIsReachable()) ?? false {
             guard activeSpeechRequestID == requestID else { throw CancellationError() }
             loadAndPlayAudio(url: localAudioPath, readingKana: readingKana, synthesisReadingKana: synthesisReadingKana, requestID: requestID)
         } else {
+            // Previously cached recordings also work before the index is installed.
+#if DEBUG
+            let remoteAudioURL = pronunciationAudioURLResolver(expression, readingKana)
+#else
+            let remoteAudioURL = TofuguAudioIndex.audioURL(term: expression, readingKana: readingKana)
+#endif
+            guard let remoteAudioURL else {
+                throw JapaneseTTSError.audioFileDoesNotExist
+            }
             let temporaryURL = try await pronunciationAudioDownloader.download(remoteAudioURL)
             defer { try? FileManager.default.removeItem(at: temporaryURL) }
             try Task.checkCancellation()
             guard activeSpeechRequestID == requestID else { throw CancellationError() }
             if !FileManager.default.fileExists(atPath: localAudioPath.path) {
+                try FileManager.default.createDirectory(at: audioDirectory, withIntermediateDirectories: true)
                 do {
                     try FileManager.default.moveItem(at: temporaryURL, to: localAudioPath)
                 } catch {
