@@ -334,11 +334,23 @@ public class JapaneseTTS: NSObject, ObservableObject {
         resetPronunciationPlayback()
         let requestID = UUID()
         activeSpeechRequestID = requestID
-        await performSpeakJapanese(
-            expression: expression,
-            readingKana: readingKana,
-            requestID: requestID
-        )
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.performSpeakJapanese(
+                expression: expression,
+                readingKana: readingKana,
+                requestID: requestID
+            )
+        }
+        speechRequestTask = task
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+        if activeSpeechRequestID == requestID {
+            speechRequestTask = nil
+        }
     }
     
     @MainActor
