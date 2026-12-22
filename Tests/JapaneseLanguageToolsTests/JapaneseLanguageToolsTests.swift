@@ -602,6 +602,71 @@ final class JapaneseLanguageToolsTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: expectedCacheURL.path))
     }
 
+    @MainActor
+    func testOverlappingSpeakJapaneseCancelsDownloadStartedBySpeakJapaneseIfUnmuted() async throws {
+#if targetEnvironment(simulator)
+        throw XCTSkip("JapaneseTTS.ttsEnabled() is disabled in simulator builds")
+#else
+        ManabiSpokenAudioSession.resetForTesting()
+        defer { ManabiSpokenAudioSession.resetForTesting() }
+        configureAudioSessionForTesting()
+
+        let previousEnabled = UserDefaults.standard.object(forKey: "ttsEnabled")
+        let previousPaused = UserDefaults.standard.object(forKey: "ttsTemporarilyPaused")
+        defer {
+            if let previousEnabled {
+                UserDefaults.standard.set(previousEnabled, forKey: "ttsEnabled")
+            } else {
+                UserDefaults.standard.removeObject(forKey: "ttsEnabled")
+            }
+            if let previousPaused {
+                UserDefaults.standard.set(previousPaused, forKey: "ttsTemporarilyPaused")
+            } else {
+                UserDefaults.standard.removeObject(forKey: "ttsTemporarilyPaused")
+            }
+        }
+        UserDefaults.standard.set(true, forKey: "ttsEnabled")
+        UserDefaults.standard.set(false, forKey: "ttsTemporarilyPaused")
+
+        let tts = JapaneseTTS()
+        tts.synthesizedSpeechVoiceResolverOverride = { nil }
+        let downloadStarted = expectation(description: "unmuted download started")
+        let downloadCancelled = expectation(description: "unmuted download cancelled")
+        let replacementStarted = expectation(description: "replacement synthesis started")
+        var replacementUtterance: AVSpeechUtterance?
+        tts.pronunciationAudioURLResolver = { expression, _ in
+            URL(string: "https://example.com/\(expression).mp3")
+        }
+        tts.pronunciationAudioDownloader = .init { _ in
+            downloadStarted.fulfill()
+            do {
+                try await Task.sleep(nanoseconds: 10_000_000_000)
+                throw CancellationError()
+            } catch {
+                downloadCancelled.fulfill()
+                throw error
+            }
+        }
+        tts.synthesizedSpeechStartOverride = { utterance in
+            replacementUtterance = utterance
+            replacementStarted.fulfill()
+        }
+
+        let unmutedTask = Task { @MainActor in
+            await tts.speakJapaneseIfUnmuted(expression: "cancel-me-\(UUID().uuidString)", readingKana: "よみ")
+        }
+        await fulfillment(of: [downloadStarted], timeout: 1)
+
+        tts.speakJapanese(expression: "replacement", readingKana: nil)
+        await fulfillment(of: [downloadCancelled, replacementStarted], timeout: 1)
+        await unmutedTask.value
+
+        XCTAssertTrue(tts.isPlaying)
+        tts.handleSynthesizedUtteranceEvent(try XCTUnwrap(replacementUtterance))
+        XCTAssertFalse(tts.isPlaying)
+#endif
+    }
+
     func testPronunciationCacheFilenameSanitizesSeparatorsAndCapsByteLength() {
         let normal = JapaneseTTS.pronunciationCacheFilename(expression: "猫", readingKana: "ねこ")
         XCTAssertEqual(normal, "猫【ねこ】.mp3")
