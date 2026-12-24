@@ -315,16 +315,23 @@ public extension StringProtocol where Self: RangeReplaceableCollection {
         while index < endIndex {
             // Check for the two-backslash + "U" prefix
             if self[index] == "\\" && self[index...].hasPrefix("\\\\U") {
-                // Expecting 11 characters total: "\\" + "U" + 8 hex digits
-                let nextIndex = self.index(index, offsetBy: 11, limitedBy: endIndex) ?? endIndex
-                let unicodeSegment = self[index..<nextIndex]
-                // Drop the first 3 characters ("\\", "\\", and "U")
-                let hexDigits = unicodeSegment.dropFirst(3)
-                if let scalarValue = UInt32(hexDigits, radix: 16),
-                   let scalar = UnicodeScalar(scalarValue) {
-                    result.append(Character(scalar))
-                    index = nextIndex
-                    continue
+                // Expecting 11 characters total: "\\" + "U" + 8 ASCII hex digits
+                if let nextIndex = self.index(index, offsetBy: 11, limitedBy: endIndex) {
+                    let unicodeSegment = self[index..<nextIndex]
+                    // Drop the first 3 characters ("\\", "\\", and "U")
+                    let hexDigits = unicodeSegment.dropFirst(3)
+                    let isExactASCIIHex = hexDigits.utf8.count == 8 && hexDigits.utf8.allSatisfy { byte in
+                        (byte >= 0x30 && byte <= 0x39)
+                            || (byte >= 0x41 && byte <= 0x46)
+                            || (byte >= 0x61 && byte <= 0x66)
+                    }
+                    if isExactASCIIHex,
+                       let scalarValue = UInt32(hexDigits, radix: 16),
+                       let scalar = UnicodeScalar(scalarValue) {
+                        result.append(Character(scalar))
+                        index = nextIndex
+                        continue
+                    }
                 }
             }
             result.append(self[index])
