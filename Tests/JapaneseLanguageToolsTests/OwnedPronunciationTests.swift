@@ -36,6 +36,43 @@ final class OwnedPronunciationTests: XCTestCase {
 
 #if os(macOS)
     @MainActor
+    func testAutomaticSpeechDoesNotReplaceSynchronousCompletionReplacement() async throws {
+        let defaults = UserDefaults.standard
+        let enabled = defaults.object(forKey: "ttsEnabled")
+        let paused = defaults.object(forKey: "ttsTemporarilyPaused")
+        let tts = makeTTS()
+        defer {
+            tts.cancelSpeechRequestForTesting()
+            defaults.set(enabled, forKey: "ttsEnabled")
+            defaults.set(paused, forKey: "ttsTemporarilyPaused")
+            ManabiSpokenAudioSession.resetForTesting()
+        }
+        defaults.set(true, forKey: "ttsEnabled")
+        defaults.set(false, forKey: "ttsTemporarilyPaused")
+
+        var utterances = [AVSpeechUtterance]()
+        var completions = 0
+        var replacement: Task<Void, Never>?
+        var didReplace = false
+        tts.synthesizedSpeechStartOverride = { utterances.append($0) }
+        tts.speechRequestCompletionOverride = { completions += 1 }
+        let observer = tts.$isPlaying.dropFirst().sink { playing in
+            guard !playing, !didReplace else { return }
+            didReplace = true
+            tts.speakJapanese(expression: "つぎ")
+            replacement = tts.speechRequestTaskForTesting
+        }
+        defer { observer.cancel() }
+        await tts.speakJapaneseIfUnmuted(expression: "さいしょ")
+
+        let replacementTask = try XCTUnwrap(replacement)
+        await replacementTask.value
+        XCTAssertEqual(utterances.map(\.speechString), ["ツギ"])
+        XCTAssertEqual(completions, 1)
+        XCTAssertTrue(tts.isPlaying)
+    }
+
+    @MainActor
     func testRecordedPlaybackStopsAutomaticSpeechAndSuppressesNewLookupsUntilRelease() async {
         let defaults = UserDefaults.standard
         let enabled = defaults.object(forKey: "ttsEnabled")

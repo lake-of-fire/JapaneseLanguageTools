@@ -711,14 +711,14 @@ public extension String {
         }
     }
 
-    // Normalize katakana to hiragana without folding width outside kana.
+    // Fold width only in Katakana runs, including a mixed-width sound mark.
     private static func normalizeToHiragana(_ s: String) -> String {
         return withUTF8Buffer(s) { buffer in
             var out = [UInt8]()
             out.reserveCapacity(buffer.count)
             var index = 0
             let count = buffer.count
-            let halfwidthKatakana = UnicodeScalarConstants.halfwidthKatakana
+            let halfwidthKana = UnicodeScalarConstants.halfwidthKatakana
 
             while index < count {
                 guard let decoded = decodeUTF8Scalar(in: buffer, at: index) else {
@@ -728,20 +728,24 @@ public extension String {
                 }
                 let start = index
                 index += decoded.length
-                guard halfwidthKatakana.contains(decoded.scalar) else {
+                let startsMixedWidth: Bool
+                if index < count, buffer[index] == UTF8Constants.threeByteLeadMax,
+                   (UnicodeScalarConstants.katakanaStart...UnicodeScalarConstants.katakanaEnd).contains(decoded.scalar) {
+                    let next = decodeUTF8Scalar(in: buffer, at: index)?.scalar
+                    startsMixedWidth = next == 0xFF9E || next == 0xFF9F
+                } else {
+                    startsMixedWidth = false
+                }
+                guard halfwidthKana.contains(decoded.scalar) || startsMixedWidth else {
                     encodeUTF8Scalar(hiraganaScalar(decoded.scalar), into: &out)
                     continue
                 }
-
-                while index < count,
-                      let next = decodeUTF8Scalar(in: buffer, at: index),
-                      halfwidthKatakana.contains(next.scalar) {
+                while index < count, let next = decodeUTF8Scalar(in: buffer, at: index),
+                      halfwidthKana.contains(next.scalar) || next.scalar == 0x3099 || next.scalar == 0x309A {
                     index += next.length
                 }
-                // Fold the run together so a halfwidth sound mark can compose
-                // with its kana. Other compatibility characters stay untouched.
-                let halfwidth = String(decoding: buffer[start..<index], as: UTF8.self)
-                for scalar in halfwidth.precomposedStringWithCompatibilityMapping.unicodeScalars {
+                let run = String(decoding: buffer[start..<index], as: UTF8.self)
+                for scalar in run.precomposedStringWithCompatibilityMapping.unicodeScalars {
                     encodeUTF8Scalar(hiraganaScalar(scalar.value), into: &out)
                 }
             }
