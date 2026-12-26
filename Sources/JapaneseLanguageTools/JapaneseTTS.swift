@@ -391,6 +391,7 @@ public class JapaneseTTS: NSObject, ObservableObject {
     public func speakJapaneseIfUnmuted(expression: String, readingKana: String? = nil) async {
         guard refreshIsEnabled(), !isAutomaticSpeechPaused, !Task.isCancelled else { return }
         let requestID = beginSpeechRequest(isAutomatic: true)
+        guard activeSpeechRequestID == requestID else { return }
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             await self.performSpeakJapanese(
