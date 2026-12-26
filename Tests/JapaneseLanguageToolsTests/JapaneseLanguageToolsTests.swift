@@ -1221,4 +1221,18 @@ final class JapaneseLanguageToolsTests: XCTestCase {
         XCTAssertFalse(tts.isPlaying)
 #endif
     }
+
+    func testRomajiToHiraganaPreservesLeadingConsonantForNonYoonTriples() {
+        XCTAssertEqual("gym".withRomajiToHiragana, "gym")
+        XCTAssertEqual("type".withRomajiToHiragana, "tyぺ")
+        XCTAssertEqual("kya".withRomajiToHiragana, "きゃ")
+        XCTAssertEqual("kyu".withRomajiToHiragana, "きゅ")
+        XCTAssertEqual("kyo".withRomajiToHiragana, "きょ")
+    }
+
+    func testRendakuVariationsHandlesNormalAndBridgedStrings() {
+        XCTAssertEqual(rendakuVariations(wordKana: "はな", accumulatedOutputText: "生け"), ["ばな", "ぱな"])
+        let bridged = NSString(string: "かわ") as String
+        XCTAssertEqual(rendakuVariations(wordKana: bridged, accumulatedOutputText: "小"), ["がわ"])
+    }
 }
