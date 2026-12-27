@@ -283,8 +283,7 @@ public class JapaneseTTS: NSObject, ObservableObject {
     @discardableResult
     @MainActor
     private func refreshIsEnabled() -> Bool {
-        let playing = isPublishingPlayingState ? pendingPlayingState : isPlaying
-        let enabled = Self.ttsEnabled() && !playing && !isAutomaticSpeechPaused
+        let enabled = Self.ttsEnabled() && !isAutomaticSpeechPaused
         isEnabled = enabled
         return enabled
     }

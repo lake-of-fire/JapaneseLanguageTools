@@ -263,6 +263,55 @@ final class JapaneseLanguageToolsTests: XCTestCase {
     }
 
     @MainActor
+    func testSpeakJapaneseIfUnmutedReplacesActivePlaybackWithoutDisablingTTS() async throws {
+#if targetEnvironment(simulator)
+        throw XCTSkip("ttsEnabled() is intentionally disabled on simulator")
+#else
+        ManabiSpokenAudioSession.resetForTesting()
+        defer { ManabiSpokenAudioSession.resetForTesting() }
+        configureAudioSessionForTesting()
+
+        let previousEnabled = UserDefaults.standard.object(forKey: "ttsEnabled")
+        let previousPaused = UserDefaults.standard.object(forKey: "ttsTemporarilyPaused")
+        defer {
+            if let previousEnabled {
+                UserDefaults.standard.set(previousEnabled, forKey: "ttsEnabled")
+            } else {
+                UserDefaults.standard.removeObject(forKey: "ttsEnabled")
+            }
+            if let previousPaused {
+                UserDefaults.standard.set(previousPaused, forKey: "ttsTemporarilyPaused")
+            } else {
+                UserDefaults.standard.removeObject(forKey: "ttsTemporarilyPaused")
+            }
+        }
+        UserDefaults.standard.set(true, forKey: "ttsEnabled")
+        UserDefaults.standard.set(false, forKey: "ttsTemporarilyPaused")
+
+        let tts = JapaneseTTS()
+        tts.synthesizedSpeechVoiceResolverOverride = { nil }
+        var utterances = [AVSpeechUtterance]()
+        tts.synthesizedSpeechStartOverride = { utterances.append($0) }
+
+        await tts.speakJapaneseIfUnmuted(expression: "いぬ", readingKana: nil)
+        XCTAssertTrue(tts.isPlaying)
+        XCTAssertTrue(tts.isEnabled)
+        XCTAssertEqual(utterances.map(\.speechString), ["イヌ"])
+
+        // Invoking speakJapaneseIfUnmuted while already playing must replace
+        // the active pronunciation instead of dropping it and flipping isEnabled.
+        await tts.speakJapaneseIfUnmuted(expression: "ねこ", readingKana: nil)
+        XCTAssertTrue(tts.isPlaying)
+        XCTAssertTrue(tts.isEnabled)
+        XCTAssertEqual(utterances.map(\.speechString), ["イヌ", "ネコ"])
+
+        tts.handleSynthesizedUtteranceEvent(try XCTUnwrap(utterances.last))
+        XCTAssertFalse(tts.isPlaying)
+        XCTAssertTrue(tts.isEnabled)
+#endif
+    }
+
+    @MainActor
     func testMissingRecordingUsesSpokenReadingForSynthesis() async throws {
         ManabiSpokenAudioSession.resetForTesting()
         defer { ManabiSpokenAudioSession.resetForTesting() }
