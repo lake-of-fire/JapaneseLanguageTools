@@ -885,6 +885,7 @@ final class JapaneseLanguageToolsTests: XCTestCase {
 
     func testDecomposedIterationMarkIsOneVoicedTokenBeforeAnotherMark() {
         let cases = [
+            ("かゝ\u{3099}", "かが"), ("パヽ\u{3099}", "パバ"),
             ("かゝ\u{3099}ゝ", "かがか"), ("カヽ\u{3099}ヽ", "カガカ"),
             ("ぱゝ\u{3099}ゝ", "ぱばは"), ("パヽ\u{3099}ヽ", "パバハ"),
             ("か\u{3099}ゝ\u{3099}ゝ", "か\u{3099}がか"),
@@ -893,6 +894,9 @@ final class JapaneseLanguageToolsTests: XCTestCase {
         ]
         for (source, expected) in cases {
             XCTAssertEqual(source.expandingJapaneseKanaIterationMarks().map { Array($0.utf8) },
+                           Array(expected.utf8), source)
+            let substring = ("A" + source + "Z").dropFirst().dropLast()
+            XCTAssertEqual(substring.expandingJapaneseKanaIterationMarks().map { Array($0.utf8) },
                            Array(expected.utf8), source)
         }
         XCTAssertNil("ゝ\u{3099}ゝ".expandingJapaneseKanaIterationMarks())
@@ -1245,5 +1249,19 @@ final class JapaneseLanguageToolsTests: XCTestCase {
         tts.handleSynthesizedUtteranceEvent(try XCTUnwrap(replacementUtterance))
         XCTAssertFalse(tts.isPlaying)
 #endif
+    }
+
+    func testRomajiToHiraganaPreservesLeadingConsonantForNonYoonTriples() {
+        XCTAssertEqual("gym".withRomajiToHiragana, "gym")
+        XCTAssertEqual("type".withRomajiToHiragana, "tyぺ")
+        XCTAssertEqual("kya".withRomajiToHiragana, "きゃ")
+        XCTAssertEqual("kyu".withRomajiToHiragana, "きゅ")
+        XCTAssertEqual("kyo".withRomajiToHiragana, "きょ")
+    }
+
+    func testRendakuVariationsHandlesNormalAndBridgedStrings() {
+        XCTAssertEqual(rendakuVariations(wordKana: "はな", accumulatedOutputText: "生け"), ["ばな", "ぱな"])
+        let bridged = NSString(string: "かわ") as String
+        XCTAssertEqual(rendakuVariations(wordKana: bridged, accumulatedOutputText: "小"), ["がわ"])
     }
 }

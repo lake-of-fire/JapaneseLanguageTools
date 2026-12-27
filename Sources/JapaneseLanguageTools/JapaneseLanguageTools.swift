@@ -142,5 +142,5 @@ public func rendakuVariations(wordKana: String, accumulatedOutputText: String) -
         let firstCharacter = wordKana.first,
         let transforms = rendakuTransforms[String(firstCharacter)]
     else { return [] }
-    return transforms.map { wordKana.replacingCharacters(in: ...$0.utf16.startIndex, with: $0) }
+    return transforms.map { $0 + wordKana.dropFirst() }
 }
