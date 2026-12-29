@@ -304,7 +304,7 @@ public class JapaneseTTS: NSObject, ObservableObject {
             Self.unpauseTts()
         }
         
-        isEnabled = Self.ttsEnabled()
+        refreshIsEnabled()
     }
     
 //    public class func muteTts() {
@@ -340,6 +340,7 @@ public class JapaneseTTS: NSObject, ObservableObject {
         } else {
             automaticSpeechPauses.remove(owner)
         }
+        refreshIsEnabled()
     }
     
     @MainActor
