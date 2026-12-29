@@ -1329,6 +1329,38 @@ final class JapaneseLanguageToolsTests: XCTestCase {
         XCTAssertTrue(longA.hasSuffix(".mp3"))
     }
 
+    func testFromAsciiRepresentationRejectsTruncatedAndSignedEscapes() {
+        XCTAssertEqual("\\\\U41".fromAsciiRepresentation(), "\\\\U41")
+        XCTAssertEqual("\\\\U0000".fromAsciiRepresentation(), "\\\\U0000")
+        XCTAssertEqual("\\\\U+0000041".fromAsciiRepresentation(), "\\\\U+0000041")
+        XCTAssertEqual("A\\\\U000096E8\\\\U41".fromAsciiRepresentation(), "A雨\\\\U41")
+        XCTAssertEqual("\\\\U00000041".fromAsciiRepresentation(), "A")
+    }
+
+    func testRomajiToHiraganaDoubleNBeforeVowelsYAndEdgeCases() {
+        let cases: [(String, String)] = [
+            ("minna", "みんな"),
+            ("onna", "おんな"),
+            ("konnichiwa", "こんにちわ"),
+            ("zannen", "ざんねん"),
+            ("annai", "あんない"),
+            ("konnyaku", "こんにゃく"),
+            ("nna", "んな"),
+            ("nnna", "んな"),
+            ("konnnichiwa", "こんにちわ"),
+            ("nn", "ん"),
+            ("honn", "ほん"),
+            ("honnto", "ほんと"),
+            ("nnn", "んん"),
+            ("kon'ya", "こんや"),
+            ("kan'i", "かんい"),
+            ("MINNA", "みんな"),
+        ]
+        for (romaji, expected) in cases {
+            XCTAssertEqual(romaji.withRomajiToHiragana, expected, romaji)
+        }
+    }
+
     func testRomajiToHiraganaPreservesLeadingConsonantForNonYoonTriples() {
         XCTAssertEqual("gym".withRomajiToHiragana, "gym")
         XCTAssertEqual("type".withRomajiToHiragana, "tyぺ")
