@@ -18,6 +18,8 @@ private enum UnicodeScalarConstants {
 
     static let halfWidthKatakanaStart: UInt32 = 0xFF66
     static let halfWidthKatakanaEnd: UInt32 = 0xFF9D
+    static let halfWidthVoicedSoundMark: UInt32 = 0xFF9E // ﾞ
+    static let halfWidthSemiVoicedSoundMark: UInt32 = 0xFF9F // ﾟ
 
     static let hiraganaIterationMark: UInt32 = 0x309D // ゝ
     static let voicedHiraganaIterationMark: UInt32 = 0x309E // ゞ
@@ -272,11 +274,28 @@ public func isJapaneseKanaScalar(_ scalar: UnicodeScalar) -> Bool {
 }
 
 @inline(__always)
+private func isHalfWidthKatakanaBaseScalar(_ scalar: UInt32) -> Bool {
+    scalar >= UnicodeScalarConstants.halfWidthKatakanaStart && scalar <= UnicodeScalarConstants.halfWidthKatakanaEnd
+}
+
+@inline(__always)
+private func isCombiningKanaSoundMark(_ scalar: UInt32) -> Bool {
+    scalar == UnicodeScalarConstants.combiningVoicedSoundMark
+        || scalar == UnicodeScalarConstants.combiningSemiVoicedSoundMark
+}
+
+@inline(__always)
+private func isHalfWidthKatakanaSoundMark(_ scalar: UInt32) -> Bool {
+    scalar == UnicodeScalarConstants.halfWidthVoicedSoundMark
+        || scalar == UnicodeScalarConstants.halfWidthSemiVoicedSoundMark
+}
+
+@inline(__always)
 public func isJapaneseKanaCharacterFast(_ character: Character) -> Bool {
     let stringValue = String(character)
     return withUTF8Buffer(stringValue) { buffer in
         guard !buffer.isEmpty else { return false }
-        return allUTF8ScalarsSatisfy(in: buffer) { isJapaneseKanaScalar($0) }
+        return isKanaUTF8Buffer(buffer)
     }
 }
 
@@ -577,12 +596,64 @@ private func expandJapaneseKanaIterationMarks(in buffer: UnsafeBufferPointer<UIn
 
 @inline(__always)
 private func isKanaUTF8Buffer(_ buffer: UnsafeBufferPointer<UInt8>) -> Bool {
-    allUTF8ScalarsSatisfy(in: buffer) { isKanaScalar($0) }
+    guard !buffer.isEmpty else { return false }
+    var index = 0
+    let count = buffer.count
+    var previousBaseScalar: UInt32?
+    while index < count {
+        guard let decoded = decodeUTF8Scalar(in: buffer, at: index) else {
+            return false
+        }
+        let scalar = decoded.scalar
+        if isJapaneseKanaScalar(scalar) {
+            previousBaseScalar = scalar
+        } else if isCombiningKanaSoundMark(scalar) {
+            guard let prev = previousBaseScalar, !isHalfWidthKatakanaBaseScalar(prev) else {
+                return false
+            }
+            previousBaseScalar = nil
+        } else if isHalfWidthKatakanaSoundMark(scalar) {
+            guard let prev = previousBaseScalar, isHalfWidthKatakanaBaseScalar(prev) else {
+                return false
+            }
+            previousBaseScalar = nil
+        } else {
+            return false
+        }
+        index += decoded.length
+    }
+    return true
 }
 
 @inline(__always)
 private func isKatakanaUTF8Buffer(_ buffer: UnsafeBufferPointer<UInt8>) -> Bool {
-    allUTF8ScalarsSatisfy(in: buffer) { isKatakanaScalar($0) }
+    guard !buffer.isEmpty else { return false }
+    var index = 0
+    let count = buffer.count
+    var previousBaseScalar: UInt32?
+    while index < count {
+        guard let decoded = decodeUTF8Scalar(in: buffer, at: index) else {
+            return false
+        }
+        let scalar = decoded.scalar
+        if isKatakanaScalar(scalar) {
+            previousBaseScalar = scalar
+        } else if isCombiningKanaSoundMark(scalar) {
+            guard let prev = previousBaseScalar, !isHalfWidthKatakanaBaseScalar(prev) else {
+                return false
+            }
+            previousBaseScalar = nil
+        } else if isHalfWidthKatakanaSoundMark(scalar) {
+            guard let prev = previousBaseScalar, isHalfWidthKatakanaBaseScalar(prev) else {
+                return false
+            }
+            previousBaseScalar = nil
+        } else {
+            return false
+        }
+        index += decoded.length
+    }
+    return true
 }
 
 @inline(__always)

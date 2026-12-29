@@ -540,6 +540,7 @@ public extension String {
             } else if ch == "ん" {
                 flushPendingSokuon()
                 out.append("n")
+                lastVowel = nil
                 // The input converter treats nn as a single nasal. Separate
                 // consecutive ん while keeping spellings such as minna.
                 if !beginner && next < src.endIndex && src[next] == "ん" {
