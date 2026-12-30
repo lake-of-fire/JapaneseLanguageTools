@@ -13,8 +13,13 @@ struct JapanesePronunciationAudioDownloader {
 
     static let live = Self { url in
         let (temporaryURL, response) = try await URLSession.shared.download(from: url)
-        try validate(response: response)
-        return temporaryURL
+        do {
+            try validate(response: response)
+            return temporaryURL
+        } catch {
+            try? FileManager.default.removeItem(at: temporaryURL)
+            throw error
+        }
     }
 
     static func validate(response: URLResponse) throws {
@@ -331,9 +336,10 @@ public class JapaneseTTS: NSObject, ObservableObject {
         guard refreshIsEnabled(), !Task.isCancelled else { return }
         speechRequestTask?.cancel()
         speechRequestTask = nil
-        resetPronunciationPlayback()
         let requestID = UUID()
         activeSpeechRequestID = requestID
+        resetPronunciationPlayback()
+        guard activeSpeechRequestID == requestID else { return }
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             await self.performSpeakJapanese(
@@ -362,9 +368,10 @@ public class JapaneseTTS: NSObject, ObservableObject {
     @MainActor
     public func speakJapanese(expression: String, readingKana: String?, synthesisReadingKana: String?) {
         speechRequestTask?.cancel()
-        resetPronunciationPlayback()
         let requestID = UUID()
         activeSpeechRequestID = requestID
+        resetPronunciationPlayback()
+        guard activeSpeechRequestID == requestID else { return }
         speechRequestTask = Task { @MainActor [weak self] in
             await self?.performSpeakJapanese(
                 expression: expression,
@@ -387,7 +394,11 @@ public class JapaneseTTS: NSObject, ObservableObject {
             speechRequestCompletionOverride?()
 #endif
         }
-        guard !Task.isCancelled, activeSpeechRequestID == requestID else { return }
+        guard activeSpeechRequestID == requestID else { return }
+        if Task.isCancelled {
+            finishSpeechRequest(requestID)
+            return
+        }
         let synthesisReading = synthesisReadingKana ?? readingKana ?? expression
         guard let readingKana = readingKana else {
             speakSynthesizedJapanese(text: hiraganaToKatakana(text: synthesisReading), requestID: requestID)
@@ -404,7 +415,11 @@ public class JapaneseTTS: NSObject, ObservableObject {
             finishSpeechRequest(requestID)
             return
         } catch {
-            guard !Task.isCancelled, activeSpeechRequestID == requestID else { return }
+            guard activeSpeechRequestID == requestID else { return }
+            if Task.isCancelled {
+                finishSpeechRequest(requestID)
+                return
+            }
             speakSynthesizedJapanese(text: hiraganaToKatakana(text: synthesisReading), requestID: requestID)
         }
     }
