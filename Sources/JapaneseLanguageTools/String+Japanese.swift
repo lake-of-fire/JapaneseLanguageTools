@@ -303,6 +303,7 @@ public func isJapaneseKanaCharacterFast(_ character: Character) -> Bool {
 private func isKatakanaScalar(_ scalar: UInt32) -> Bool {
     if scalar >= UnicodeScalarConstants.katakanaStart && scalar <= UnicodeScalarConstants.katakanaEnd { return true }
     if scalar >= UnicodeScalarConstants.katakanaProlongedStart && scalar <= UnicodeScalarConstants.katakanaProlongedEnd { return true }
+    if scalar >= UnicodeScalarConstants.katakanaPhoneticExtensionsStart && scalar <= UnicodeScalarConstants.katakanaPhoneticExtensionsEnd { return true }
     if scalar >= UnicodeScalarConstants.halfWidthKatakanaStart && scalar <= UnicodeScalarConstants.halfWidthKatakanaEnd { return true }
     return false
 }
@@ -496,6 +497,8 @@ public func japaneseSurfaceScriptMask(_ string: String) -> UInt8 {
         var hasKanji = false
         var allKana = true
         var allKatakana = true
+        var previousKanaBase: UInt32?
+        var previousKatakanaBase: UInt32?
         var index = 0
         let count = buffer.count
         while index < count {
@@ -504,11 +507,35 @@ public func japaneseSurfaceScriptMask(_ string: String) -> UInt8 {
                 if !hasKanji && isJapaneseKanjiScalar(s) {
                     hasKanji = true
                 }
-                if allKana && !isKanaScalar(s) {
-                    allKana = false
+                if allKana {
+                    if isKanaScalar(s) {
+                        previousKanaBase = s
+                    } else if isCombiningKanaSoundMark(s),
+                              let prev = previousKanaBase,
+                              !isHalfWidthKatakanaBaseScalar(prev) {
+                        previousKanaBase = nil
+                    } else if isHalfWidthKatakanaSoundMark(s),
+                              let prev = previousKanaBase,
+                              isHalfWidthKatakanaBaseScalar(prev) {
+                        previousKanaBase = nil
+                    } else {
+                        allKana = false
+                    }
                 }
-                if allKatakana && !isKatakanaScalar(s) {
-                    allKatakana = false
+                if allKatakana {
+                    if isKatakanaScalar(s) {
+                        previousKatakanaBase = s
+                    } else if isCombiningKanaSoundMark(s),
+                              let prev = previousKatakanaBase,
+                              !isHalfWidthKatakanaBaseScalar(prev) {
+                        previousKatakanaBase = nil
+                    } else if isHalfWidthKatakanaSoundMark(s),
+                              let prev = previousKatakanaBase,
+                              isHalfWidthKatakanaBaseScalar(prev) {
+                        previousKatakanaBase = nil
+                    } else {
+                        allKatakana = false
+                    }
                 }
                 index &+= decoded.length
             } else {

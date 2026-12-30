@@ -88,6 +88,7 @@ private func containsCJKScalar(_ scalar: UInt32, includingKana: Bool, includingN
     if includingKana {
         if scalar >= 0x3040 && scalar <= 0x309F { return true }
         if scalar >= 0x30A0 && scalar <= 0x30FF { return true }
+        if scalar >= 0x31F0 && scalar <= 0x31FF { return true }
         if scalar >= 0xFF66 && scalar <= 0xFF9D { return true }
     }
 
