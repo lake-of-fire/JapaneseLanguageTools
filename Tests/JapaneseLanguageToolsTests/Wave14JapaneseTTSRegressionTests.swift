@@ -1,47 +1,55 @@
+#if DEBUG
 import AVFoundation
 import Combine
 import Foundation
 import XCTest
 @testable import JapaneseLanguageTools
 
-final class Wave14JapaneseLanguageToolsRegressionTests: XCTestCase {
-    func testJ1SurfaceScriptMaskMatchesKanaAndKatakanaClassification() {
-        let samples = [
-            "か\u{3099}",
-            "カ\u{3099}",
-            "ｶﾞ",
-            "ﾊﾟ",
-            "ㇱ",
-            "\u{3099}",
-            "ﾞ",
-            "かﾞ",
-            "ｶ\u{3099}",
-            "か\u{3099}\u{3099}",
-            "漢か\u{3099}",
-            "漢",
-            "カタカナ",
-            "ひらがな",
-        ]
-        for sample in samples {
-            let expected: UInt8 =
-                (sample.hasKanji ? 0x1 : 0)
-                | (sample.isKana ? 0x2 : 0)
-                | (sample.isKatakana ? 0x4 : 0)
-            XCTAssertEqual(
-                japaneseSurfaceScriptMask(sample),
-                expected,
-                "Mismatch for \(sample.unicodeScalars.map { String(format: "U+%04X", $0.value) }.joined(separator: " "))"
-            )
+final class Wave14JapaneseTTSRegressionTests: XCTestCase {
+    @MainActor
+    func testSpeakJapaneseIfUnmutedHandlesReentrantReplacementWithoutTrapping() async {
+        let defaults = UserDefaults.standard
+        let oldEnabled = defaults.object(forKey: "ttsEnabled")
+        let oldPaused = defaults.object(forKey: "ttsTemporarilyPaused")
+        ManabiSpokenAudioSession.resetForTesting()
+        ManabiSpokenAudioSession.activationOverrideForTesting = { _ in }
+        ManabiSpokenAudioSession.deactivationOverrideForTesting = {}
+        let tts = JapaneseTTS()
+        tts.synthesizedSpeechVoiceResolverOverride = { nil }
+        defer {
+            tts.speechRequestCompletionOverride = nil
+            defaults.set(oldEnabled, forKey: "ttsEnabled")
+            defaults.set(oldPaused, forKey: "ttsTemporarilyPaused")
+            ManabiSpokenAudioSession.resetForTesting()
         }
-        XCTAssertTrue("ㇱ".isKatakana)
-        XCTAssertTrue(containsCJKCharacters(text: "ㇱ", includingKana: true, includingNumbers: false))
-        XCTAssertEqual(japaneseSurfaceScriptMask("か\u{3099}"), 0x2)
-        XCTAssertEqual(japaneseSurfaceScriptMask("カ\u{3099}"), 0x6)
-        XCTAssertEqual(japaneseSurfaceScriptMask("ｶﾞ"), 0x6)
-        XCTAssertEqual(japaneseSurfaceScriptMask("ㇱ"), 0x6)
+        defaults.set(true, forKey: "ttsEnabled")
+        defaults.set(false, forKey: "ttsTemporarilyPaused")
+
+        var utterances = [String]()
+        tts.synthesizedSpeechStartOverride = { utterances.append($0.speechString) }
+        await tts.speakJapaneseIfUnmuted(expression: "さいしょ")
+        XCTAssertTrue(tts.isPlaying)
+
+        let replacementCompleted = expectation(description: "replacement request completed")
+        var startedReplacement = false
+        let observer = tts.$isPlaying.sink { playing in
+            guard !playing, !startedReplacement else { return }
+            startedReplacement = true
+            tts.speechRequestCompletionOverride = {
+                tts.speechRequestCompletionOverride = nil
+                replacementCompleted.fulfill()
+            }
+            tts.speakJapanese(expression: "あたらしい")
+        }
+        defer { observer.cancel() }
+
+        await tts.speakJapaneseIfUnmuted(expression: "ふるい")
+        await fulfillment(of: [replacementCompleted], timeout: 2)
+        XCTAssertTrue(startedReplacement)
+        XCTAssertFalse(utterances.contains("フルイ"))
+        XCTAssertTrue(utterances.contains("アタラシー"))
     }
 
-#if DEBUG
     @MainActor
     func testJ2SpeakJapaneseIfUnmutedDoesNotClobberReentrantReplacementTask() async throws {
         let defaults = UserDefaults.standard
@@ -115,5 +123,5 @@ final class Wave14JapaneseLanguageToolsRegressionTests: XCTestCase {
         XCTAssertTrue(utterances.isEmpty)
         XCTAssertFalse(tts.isPlaying)
     }
-#endif
 }
+#endif

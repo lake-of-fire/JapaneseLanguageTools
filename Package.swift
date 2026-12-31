@@ -6,6 +6,7 @@ let package = Package(
     name: "JapaneseLanguageTools",
     platforms: [.macOS("15.0"), .iOS(.v15), .watchOS(.v9)],
     products: [
+        .library(name: "JapaneseText", targets: ["JapaneseText"]),
         .library(
             name: "JapaneseLanguageTools",
             targets: ["JapaneseLanguageTools"]),
@@ -14,9 +15,12 @@ let package = Package(
         .package(url: "https://github.com/lake-of-fire/Mute.git", branch: "master"),
     ],
     targets: [
+        .target(name: "JapaneseText"),
+        .testTarget(name: "JapaneseTextTests", dependencies: ["JapaneseText"]),
         .target(
             name: "JapaneseLanguageTools",
             dependencies: [
+                "JapaneseText",
                 .product(name: "Mute", package: "Mute"),
             ]
         ),
