@@ -11,6 +11,7 @@ import Foundation
 private enum UnicodeScalarConstants {
     static let katakanaStart: UInt32 = 0x30A1
     static let katakanaEnd: UInt32 = 0x30F6
+    static let halfwidthKatakana: ClosedRange<UInt32> = 0xFF66...0xFF9F
     static let kanaShift: UInt32 = 0x60
     static let utf8TwoByteMaxScalar: UInt32 = 0x7FF
     static let utf8ThreeByteMaxScalar: UInt32 = 0xFFFF
@@ -711,30 +712,53 @@ public extension String {
         }
     }
 
-    // Normalize: katakana -> hiragana (preserve 'ー'); leave others intact.
+    // Fold width only in Katakana runs, including a mixed-width sound mark.
     private static func normalizeToHiragana(_ s: String) -> String {
         return withUTF8Buffer(s) { buffer in
             var out = [UInt8]()
             out.reserveCapacity(buffer.count)
             var index = 0
             let count = buffer.count
+            let halfwidthKana = UnicodeScalarConstants.halfwidthKatakana
 
             while index < count {
-                if let decoded = decodeUTF8Scalar(in: buffer, at: index) {
-                    var scalar = decoded.scalar
-                    if scalar >= UnicodeScalarConstants.katakanaStart
-                        && scalar <= UnicodeScalarConstants.katakanaEnd {
-                        scalar -= UnicodeScalarConstants.kanaShift
-                    }
-                    encodeUTF8Scalar(scalar, into: &out)
-                    index += decoded.length
-                } else {
+                guard let decoded = decodeUTF8Scalar(in: buffer, at: index) else {
                     out.append(buffer[index])
                     index += 1
+                    continue
+                }
+                let start = index
+                index += decoded.length
+                let startsMixedWidth: Bool
+                if index < count, buffer[index] == UTF8Constants.threeByteLeadMax,
+                   (UnicodeScalarConstants.katakanaStart...UnicodeScalarConstants.katakanaEnd).contains(decoded.scalar) {
+                    let next = decodeUTF8Scalar(in: buffer, at: index)?.scalar
+                    startsMixedWidth = next == 0xFF9E || next == 0xFF9F
+                } else {
+                    startsMixedWidth = false
+                }
+                guard halfwidthKana.contains(decoded.scalar) || startsMixedWidth else {
+                    encodeUTF8Scalar(hiraganaScalar(decoded.scalar), into: &out)
+                    continue
+                }
+                while index < count, let next = decodeUTF8Scalar(in: buffer, at: index),
+                      halfwidthKana.contains(next.scalar) || next.scalar == 0x3099 || next.scalar == 0x309A {
+                    index += next.length
+                }
+                let run = String(decoding: buffer[start..<index], as: UTF8.self)
+                for scalar in run.precomposedStringWithCompatibilityMapping.unicodeScalars {
+                    encodeUTF8Scalar(hiraganaScalar(scalar.value), into: &out)
                 }
             }
 
             return String(decoding: out, as: UTF8.self)
         }
+    }
+
+    private static func hiraganaScalar(_ scalar: UInt32) -> UInt32 {
+        if scalar >= UnicodeScalarConstants.katakanaStart && scalar <= UnicodeScalarConstants.katakanaEnd {
+            return scalar - UnicodeScalarConstants.kanaShift
+        }
+        return scalar
     }
 }
